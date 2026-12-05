@@ -47,6 +47,30 @@ function formatKB(bytes) {
 }
 
 /**
+ * Parse a semver major.minor tuple from a version string like "1.3.4".
+ * @param {string | undefined} ver
+ * @returns {[number, number] | null}
+ */
+function parseMajorMinor(ver) {
+  if (!ver) return null;
+  const m = /^(\d+)\.(\d+)/.exec(ver);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+
+/**
+ * Rolldown added `codeSplitting.groups[].debugName` in 1.3.x; older 1.1.x/1.2.x
+ * versions warn with `Invalid output options ... Expected never`.
+ * @param {string | undefined} rolldownVersion
+ * @returns {boolean}
+ */
+function supportsGroupDebugName(rolldownVersion) {
+  const parsed = parseMajorMinor(rolldownVersion);
+  if (!parsed) return false;
+  const [major, minor] = parsed;
+  return major > 1 || (major === 1 && minor >= 3);
+}
+
+/**
  * Detect whether a Rolldown/Rollup `input` option defines multiple entry points.
  * Rolldown rejects `output.codeSplitting: false` on multi-entry builds.
  * @param {unknown} input
@@ -330,16 +354,43 @@ export function cloudflareChunks(userOptions = {}) {
       const envName = this.environment?.name;
       if (!envName || !activeEnvs.has(envName)) return null;
 
+      let next = opts;
+      let changed = false;
+
       // Safety fallback for frameworks (Astro, SvelteKit) that add multiple
       // entries after configEnvironment() runs.
-      if (opts.codeSplitting === false && multiEntryEnvs.has(envName)) {
+      if (next.codeSplitting === false && multiEntryEnvs.has(envName)) {
         console.warn(
           `[cloudflare-chunks] Environment "${envName}" has multiple entry points; ` +
             `clearing codeSplitting: false and using Rolldown's default baseline for "monolith".`
         );
-        return { ...opts, codeSplitting: undefined };
+        next = { ...next, codeSplitting: undefined };
+        changed = true;
       }
-      return null;
+
+      // Strip `debugName` on Rolldown < 1.3 (e.g. Vite 8.1.x / Rolldown 1.1.x)
+      // where the schema rejects unknown keys on codeSplitting.groups[].
+      if (
+        next.codeSplitting &&
+        typeof next.codeSplitting === "object" &&
+        Array.isArray(next.codeSplitting.groups) &&
+        !supportsGroupDebugName(this.meta?.rolldownVersion)
+      ) {
+        const cleanedGroups = next.codeSplitting.groups.map((g) => {
+          if (g && typeof g === "object" && "debugName" in g) {
+            const { debugName: _omit, ...rest } = g;
+            return rest;
+          }
+          return g;
+        });
+        next = {
+          ...next,
+          codeSplitting: { ...next.codeSplitting, groups: cleanedGroups },
+        };
+        changed = true;
+      }
+
+      return changed ? next : null;
     },
 
     generateBundle(_outputOptions, bundle) {
