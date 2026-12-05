@@ -31,7 +31,7 @@ export interface CloudflareChunksOptions {
 
   /**
    * Minimum total size in bytes before emitting a `vendor` / `vendor-rest` chunk
-   * (default: `50_000`). Override via `CF_CHUNKS_VENDOR_MIN_SIZE`.
+   * (default: `20_000`). Override via `CF_CHUNKS_VENDOR_MIN_SIZE`.
    */
   vendorMinSize?: number;
 

@@ -47,6 +47,36 @@ function formatKB(bytes) {
 }
 
 /**
+ * Detect whether a Rolldown/Rollup `input` option defines multiple entry points.
+ * Rolldown rejects `output.codeSplitting: false` on multi-entry builds.
+ * @param {unknown} input
+ * @returns {boolean}
+ */
+function isMultiInput(input) {
+  if (Array.isArray(input)) return input.length > 1;
+  if (input && typeof input === "object") {
+    return Object.keys(input).length > 1;
+  }
+  return false;
+}
+
+/**
+ * Classify whether an emitted chunk is a vendor/package chunk vs app/runtime code.
+ * @param {{ isEntry: boolean, name: string, modules?: Record<string, unknown> }} chunk
+ * @returns {boolean}
+ */
+function isVendorChunk(chunk) {
+  if (chunk.isEntry) return false;
+  if (chunk.name.startsWith("pkg-") || chunk.name.startsWith("vendor")) {
+    return true;
+  }
+  const modIds = Object.keys(chunk.modules ?? {});
+  return (
+    modIds.length > 0 && modIds.every((id) => NODE_MODULES_RE.test(id))
+  );
+}
+
+/**
  * Build the Rolldown `codeSplitting` config for a given strategy.
  *
  * @param {{
@@ -151,7 +181,7 @@ export function cloudflareChunks(userOptions = {}) {
   );
   const vendorMinSize = parseEnvBytes(
     process.env.CF_CHUNKS_VENDOR_MIN_SIZE,
-    userOptions.vendorMinSize ?? 50_000
+    userOptions.vendorMinSize ?? 20_000
   );
   const vendorMaxSize = parseEnvBytes(
     process.env.CF_CHUNKS_VENDOR_MAX_SIZE,
@@ -171,6 +201,8 @@ export function cloudflareChunks(userOptions = {}) {
 
   /** @type {Set<string>} */
   const activeEnvs = new Set();
+  /** @type {Set<string>} */
+  const multiEntryEnvs = new Set();
   /** @type {Map<string, number>} */
   const envStartTimes = new Map();
   let rootDir = process.cwd();
@@ -189,6 +221,7 @@ export function cloudflareChunks(userOptions = {}) {
       const isTarget = explicitEnvironments
         ? explicitEnvironments.includes(name)
         : name !== "client" &&
+          name !== "prerender" &&
           Boolean(config.resolve?.conditions?.includes("workerd"));
 
       if (!isTarget) return;
@@ -213,13 +246,31 @@ export function cloudflareChunks(userOptions = {}) {
 
       activeEnvs.add(name);
 
-      const codeSplitting = buildCodeSplitting({
-        strategy,
-        heavyHitterMinSize,
-        vendorMinSize,
-        vendorMaxSize,
-        includeVersionInChunkName,
-      });
+      const input =
+        config.build?.rolldownOptions?.input ?? config.build?.rollupOptions?.input;
+      const multiInput = isMultiInput(input);
+      if (multiInput) {
+        multiEntryEnvs.add(name);
+      }
+
+      const codeSplitting =
+        strategy === "monolith" && multiInput
+          ? undefined
+          : buildCodeSplitting({
+              strategy,
+              heavyHitterMinSize,
+              vendorMinSize,
+              vendorMaxSize,
+              includeVersionInChunkName,
+            });
+
+      if (strategy === "monolith" && multiInput) {
+        console.warn(
+          `[cloudflare-chunks] Environment "${name}" has multiple entry points; ` +
+            `Rolldown does not support codeSplitting: false on multi-entry builds. ` +
+            `Using Rolldown's default baseline for "monolith".`
+        );
+      }
 
       const chunkFileNames = chunkDir
         ? `${chunkDir}/[name]-[hash].js`
@@ -231,16 +282,33 @@ export function cloudflareChunks(userOptions = {}) {
             output: {
               ...(strategy !== "monolith" ? { strictExecutionOrder } : {}),
               chunkFileNames,
-              codeSplitting,
+              ...(codeSplitting !== undefined ? { codeSplitting } : {}),
             },
           },
         },
       };
     },
 
-    buildStart() {
+    options(inputOptions) {
+      const envName = this.environment?.name;
+      if (!envName || !activeEnvs.has(envName)) return null;
+
+      if (isMultiInput(inputOptions?.input)) {
+        multiEntryEnvs.add(envName);
+      }
+      return null;
+    },
+
+    buildStart(inputOptions) {
       const envName = this.environment?.name;
       if (!envName || !activeEnvs.has(envName)) return;
+
+      if (isMultiInput(inputOptions?.input)) {
+        multiEntryEnvs.add(envName);
+      }
+
+      // Skip scan-only passes (e.g. @vitejs/plugin-rsc sets build.write = false).
+      if (this.environment?.config?.build?.write === false) return;
 
       if (!this.meta?.rolldownVersion) {
         this.warn(
@@ -252,9 +320,29 @@ export function cloudflareChunks(userOptions = {}) {
       envStartTimes.set(envName, performance.now());
     },
 
+    outputOptions(opts) {
+      const envName = this.environment?.name;
+      if (!envName || !activeEnvs.has(envName)) return null;
+
+      // Safety fallback for frameworks (Astro, SvelteKit) that add multiple
+      // entries after configEnvironment() runs.
+      if (opts.codeSplitting === false && multiEntryEnvs.has(envName)) {
+        console.warn(
+          `[cloudflare-chunks] Environment "${envName}" has multiple entry points; ` +
+            `clearing codeSplitting: false and using Rolldown's default baseline for "monolith".`
+        );
+        return { ...opts, codeSplitting: undefined };
+      }
+      return null;
+    },
+
     generateBundle(_outputOptions, bundle) {
       const envName = this.environment?.name;
       if (!envName || !activeEnvs.has(envName)) return;
+
+      // Skip scan-only passes (e.g. @vitejs/plugin-rsc / vinext) so they don't
+      // overwrite the previous build's report and corrupt cache-reuse diffs.
+      if (this.environment?.config?.build?.write === false) return;
 
       const chunks = Object.values(bundle).filter((item) => item.type === "chunk");
 
@@ -295,7 +383,7 @@ export function cloudflareChunks(userOptions = {}) {
           totalGzipBytes += gzipBytes;
           if (chunk.isEntry) {
             entryRawBytes += rawBytes;
-          } else {
+          } else if (isVendorChunk(chunk)) {
             vendorRawBytes += rawBytes;
           }
 

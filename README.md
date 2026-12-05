@@ -70,11 +70,11 @@ npx cf-chunks-report
 
 | Strategy | Behavior |
 |---|---|
-| `adaptive` *(default)* | `node_modules` packages `>= 50 KB` get their own versioned chunk (`pkg/<name>-v<ver>-<hash>.js`); remaining `node_modules` batch into `vendor-rest` (`minSize: 50 KB`, `maxSize: 2 MB`). Small Workers with `< 50 KB` of deps automatically stay a single monolith. |
+| `adaptive` *(default)* | `node_modules` packages `>= 50 KB` get their own versioned chunk (`pkg/<name>-v<ver>-<hash>.js`); remaining `node_modules` batch into `vendor-rest` (`minSize: 20 KB`, `maxSize: 2 MB`). Small Workers with `< 20 KB` of deps automatically stay a single monolith. |
 | `adaptive-100k` | Same as `adaptive`, with a `100 KB` heavy-hitter threshold. |
-| `vendor-split` | 2-chunk split: `index.js` + `vendor` (`minSize: 50 KB`, `maxSize: 2 MB`). |
+| `vendor-split` | 2-chunk split: `index.js` + `vendor` (`minSize: 20 KB`, `maxSize: 2 MB`). |
 | `per-package` | Every `node_modules` package gets its own versioned chunk. |
-| `monolith` | `codeSplitting: false` (explicit baseline for A/B comparison). |
+| `monolith` | `codeSplitting: false` on single-entry builds (falls back to Rolldown's default baseline on multi-entry frameworks like Astro/SvelteKit). |
 
 ---
 

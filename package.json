@@ -1,6 +1,6 @@
 {
   "name": "vite-plugin-cloudflare-chunks",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Experimental Rolldown code-splitting strategies for Cloudflare Workers (@cloudflare/vite-plugin + Vite 8)",
   "type": "module",
   "main": "./src/index.mjs",
