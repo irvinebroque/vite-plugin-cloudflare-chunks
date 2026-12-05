@@ -94,7 +94,7 @@ See [`src/index.d.ts`](./src/index.d.ts) for full TypeScript definitions:
 
 - `strategy`: `"adaptive" | "adaptive-100k" | "vendor-split" | "per-package" | "monolith"`
 - `heavyHitterMinSize`: bytes (default `50_000`, env `CF_CHUNKS_HEAVY_MIN_SIZE`)
-- `vendorMinSize`: bytes (default `50_000`, env `CF_CHUNKS_VENDOR_MIN_SIZE`)
+- `vendorMinSize`: bytes (default `20_000`, env `CF_CHUNKS_VENDOR_MIN_SIZE`)
 - `vendorMaxSize`: bytes (default `2_000_000`, env `CF_CHUNKS_VENDOR_MAX_SIZE`)
 - `strictExecutionOrder`: boolean (default `true`)
 - `includeVersionInChunkName`: boolean (default `true`)

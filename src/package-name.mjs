@@ -63,16 +63,18 @@ export function createPackageNamer(opts = {}) {
     /** @type {{ name: string, version: string | null } | null} */
     let found = null;
 
+    let fallbackStub = null;
+
     while (true) {
       if (dirCache.has(current)) {
-        found = dirCache.get(current) ?? null;
+        found = dirCache.get(current) ?? fallbackStub;
         break;
       }
       visited.push(current);
 
       const base = path.basename(current);
       if (base === "node_modules") {
-        found = null;
+        found = fallbackStub;
         break;
       }
 
@@ -81,21 +83,27 @@ export function createPackageNamer(opts = {}) {
         const raw = readFileSync(pkgPath, "utf8");
         const parsed = JSON.parse(raw);
         if (typeof parsed.name === "string" && parsed.name.length > 0) {
-          found = {
-            name: parsed.name,
-            version:
-              typeof parsed.version === "string" && parsed.version.length > 0
-                ? parsed.version
-                : null,
-          };
-          break;
+          const hasVersion =
+            typeof parsed.version === "string" && parsed.version.length > 0;
+          if (hasVersion) {
+            found = { name: parsed.name, version: parsed.version };
+            break;
+          }
+          // Subpath stub package.json (e.g. solid-js/web/package.json) without
+          // a version — remember it as fallback and keep walking up to the root package.
+          if (!fallbackStub) {
+            fallbackStub = { name: parsed.name, version: null };
+          }
         }
       } catch {
         // No readable package.json at this level; walk up.
       }
 
       const parent = path.dirname(current);
-      if (parent === current) break;
+      if (parent === current) {
+        found = fallbackStub;
+        break;
+      }
       current = parent;
     }
 

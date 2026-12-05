@@ -203,6 +203,8 @@ export function cloudflareChunks(userOptions = {}) {
   const activeEnvs = new Set();
   /** @type {Set<string>} */
   const multiEntryEnvs = new Set();
+  /** @type {Set<string>} */
+  const warnedSkipEnvs = new Set();
   /** @type {Map<string, number>} */
   const envStartTimes = new Map();
   let rootDir = process.cwd();
@@ -222,6 +224,7 @@ export function cloudflareChunks(userOptions = {}) {
         ? explicitEnvironments.includes(name)
         : name !== "client" &&
           name !== "prerender" &&
+          !config.build?.lib &&
           Boolean(config.resolve?.conditions?.includes("workerd"));
 
       if (!isTarget) return;
@@ -236,11 +239,14 @@ export function cloudflareChunks(userOptions = {}) {
         (existingOutput.codeSplitting !== undefined ||
           existingOutput.manualChunks !== undefined)
       ) {
-        console.warn(
-          `[cloudflare-chunks] Skipping environment "${name}" because ` +
-            `rolldownOptions.output.codeSplitting/manualChunks is already configured. ` +
-            `Pass { override: true } or set CF_CHUNKS_STRATEGY to override.`
-        );
+        if (!warnedSkipEnvs.has(name)) {
+          warnedSkipEnvs.add(name);
+          console.warn(
+            `[cloudflare-chunks] Skipping environment "${name}" because ` +
+              `rolldownOptions.output.codeSplitting/manualChunks is already configured. ` +
+              `Pass { override: true } or set CF_CHUNKS_STRATEGY to override.`
+          );
+        }
         return;
       }
 
