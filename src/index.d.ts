@@ -1,0 +1,93 @@
+import type { Plugin } from "vite";
+
+export type ChunkStrategy =
+  | "adaptive"
+  | "adaptive-100k"
+  | "vendor-split"
+  | "per-package"
+  | "monolith";
+
+export interface CloudflareChunksOptions {
+  /**
+   * Chunking strategy to apply to Cloudflare Worker environments.
+   * Can also be overridden at build time via `CF_CHUNKS_STRATEGY`.
+   *
+   * - `"adaptive"` (default): `>= 50 KB` node_modules packages get their own
+   *   versioned chunk; remaining node_modules batch into `vendor-rest` (`>= 50 KB`).
+   *   Small Workers stay a single monolith automatically.
+   * - `"adaptive-100k"`: same as `"adaptive"` with a `100 KB` heavy-hitter threshold.
+   * - `"vendor-split"`: 2-chunk split (`index.js` + `vendor` for node_modules).
+   * - `"per-package"`: every node_modules package gets its own versioned chunk.
+   * - `"monolith"`: `codeSplitting: false` (baseline for A/B comparison).
+   */
+  strategy?: ChunkStrategy;
+
+  /**
+   * Minimum size in bytes for a single node_modules package to become its own
+   * chunk under `"adaptive"` (default: `50_000`, or `100_000` for `"adaptive-100k"`).
+   * Override via `CF_CHUNKS_HEAVY_MIN_SIZE`.
+   */
+  heavyHitterMinSize?: number;
+
+  /**
+   * Minimum total size in bytes before emitting a `vendor` / `vendor-rest` chunk
+   * (default: `50_000`). Override via `CF_CHUNKS_VENDOR_MIN_SIZE`.
+   */
+  vendorMinSize?: number;
+
+  /**
+   * Maximum size in bytes for the `vendor` / `vendor-rest` catch-all chunk
+   * (default: `2_000_000`). Override via `CF_CHUNKS_VENDOR_MAX_SIZE`.
+   */
+  vendorMaxSize?: number;
+
+  /**
+   * Enable Rolldown's `output.strictExecutionOrder` to prevent silent top-level
+   * initialization-order inversions when splitting packages (default: `true`).
+   */
+  strictExecutionOrder?: boolean;
+
+  /**
+   * Include the package version from `package.json` in package chunk names
+   * (e.g. `pkg-zod-v4.6.7`). Prevents collisions when multiple versions of the
+   * same package are bundled (default: `true`).
+   */
+  includeVersionInChunkName?: boolean;
+
+  /**
+   * Subdirectory inside the Worker output directory for emitted chunks
+   * (default: `"pkg"`). Set to `""` for flat output.
+   */
+  chunkDir?: string;
+
+  /**
+   * Explicit list of Vite environment names to target. When omitted, all
+   * non-client environments whose `resolve.conditions` include `"workerd"` are targeted.
+   */
+  environments?: string[];
+
+  /**
+   * Override existing `rolldownOptions.output.codeSplitting` or `manualChunks`
+   * if already set in the user's Vite config (default: `false`, automatically
+   * `true` when `CF_CHUNKS_STRATEGY` is set).
+   */
+  override?: boolean;
+
+  /**
+   * Write JSON build reports to `reportDir` and print a compact summary on build
+   * (default: `true`). Override via `CF_CHUNKS_REPORT`.
+   */
+  report?: boolean;
+
+  /**
+   * Directory (relative to Vite root) where JSON build reports are written
+   * (default: `".cloudflare/chunk-report"`).
+   */
+  reportDir?: string;
+}
+
+export declare function cloudflareChunks(
+  options?: CloudflareChunksOptions
+): Plugin;
+
+export default cloudflareChunks;

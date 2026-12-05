@@ -1,0 +1,50 @@
+{
+  "name": "vite-plugin-cloudflare-chunks",
+  "version": "0.1.0",
+  "description": "Experimental Rolldown code-splitting strategies for Cloudflare Workers (@cloudflare/vite-plugin + Vite 8)",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "bin": {
+    "cf-chunks-report": "./bin/cf-chunks-report.mjs"
+  },
+  "files": [
+    "src",
+    "bin",
+    "README.md",
+    "AGENTS.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "cloudflare",
+    "cloudflare-workers",
+    "vite",
+    "vite-plugin",
+    "rolldown",
+    "workerd",
+    "code-splitting"
+  ],
+  "author": "Steve Faulkner",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/southpolesteve/vite-plugin-cloudflare-chunks.git"
+  },
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "peerDependencies": {
+    "vite": "^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@cloudflare/vite-plugin": {
+      "optional": true
+    }
+  }
+}

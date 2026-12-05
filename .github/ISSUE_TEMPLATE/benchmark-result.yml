@@ -1,0 +1,49 @@
+name: Benchmark Result
+description: Share real-world Cloudflare Workers chunking results from vite-plugin-cloudflare-chunks
+title: "Benchmark: "
+labels: ["benchmark-result"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing `vite-plugin-cloudflare-chunks`! Please redact any proprietary app or internal package names if your repo is private.
+  - type: textarea
+    id: profile
+    attributes:
+      label: Project Profile
+      description: Framework, package manager, Vite & @cloudflare/vite-plugin versions, rough size
+      placeholder: |
+        - Framework / stack: Hono + React SSR + Zod
+        - Package manager: pnpm
+        - Vite version: 8.x
+        - @cloudflare/vite-plugin version: 1.x / 2.x
+        - CLI: cf / wrangler
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Comparison Table (`npx cf-chunks-report`)
+      description: Paste the Markdown output from `npx cf-chunks-report`
+      placeholder: |
+        | Strategy | Chunks | Total Raw | Total Gzip (vs monolith) | Entry Chunk | Vendor Chunks | Build Time | App-Edit Cache Reuse |
+        |---|---:|---:|---:|---:|---:|---:|---:|
+    validations:
+      required: true
+  - type: textarea
+    id: runtime
+    attributes:
+      label: Runtime Smoke Test
+      description: Did the split Worker boot and handle requests cleanly? Any cold-start, source-map, or deploy observations?
+      placeholder: |
+        - Tested with: vite preview / wrangler dev / cf deploy --dry-run / test suite
+        - Outcome: Pass
+    validations:
+      required: false
+  - type: textarea
+    id: notes
+    attributes:
+      label: Recommended Strategy & Notes
+      description: Which strategy worked best for this Worker, and did you hit any edge cases or framework conflicts?
+    validations:
+      required: false
