@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { createPackageNamer } from "./package-name.mjs";
+import { createPureVendorChecker } from "./pure-vendor.mjs";
 
 const VALID_STRATEGIES = new Set([
   "adaptive",
@@ -109,6 +110,7 @@ function isVendorChunk(chunk) {
  *   vendorMinSize: number,
  *   vendorMaxSize: number,
  *   includeVersionInChunkName: boolean,
+ *   isPureVendor: (id: string, ctx?: any) => boolean,
  * }} opts
  */
 function buildCodeSplitting(opts) {
@@ -118,6 +120,7 @@ function buildCodeSplitting(opts) {
     vendorMinSize,
     vendorMaxSize,
     includeVersionInChunkName,
+    isPureVendor,
   } = opts;
 
   if (strategy === "monolith") {
@@ -128,7 +131,8 @@ function buildCodeSplitting(opts) {
     return {
       groups: [
         {
-          name: "vendor",
+          name: (id, ctx) => (isPureVendor(id, ctx) ? "vendor" : null),
+          debugName: "cf-vendor",
           test: NODE_MODULES_RE,
           priority: 10,
           minSize: vendorMinSize,
@@ -146,7 +150,7 @@ function buildCodeSplitting(opts) {
     return {
       groups: [
         {
-          name: (id) => pkgNamer(id),
+          name: (id, ctx) => (isPureVendor(id, ctx) ? pkgNamer(id) : null),
           debugName: "cf-per-package",
           test: NODE_MODULES_RE,
           priority: 10,
@@ -165,14 +169,15 @@ function buildCodeSplitting(opts) {
   return {
     groups: [
       {
-        name: (id) => pkgNamer(id),
+        name: (id, ctx) => (isPureVendor(id, ctx) ? pkgNamer(id) : null),
         debugName: "cf-heavy-hitters",
         test: NODE_MODULES_RE,
         priority: 20,
         minSize: heavyMin,
       },
       {
-        name: "vendor-rest",
+        name: (id, ctx) => (isPureVendor(id, ctx) ? "vendor-rest" : null),
+        debugName: "cf-vendor-rest",
         test: NODE_MODULES_RE,
         priority: 10,
         minSize: vendorMinSize,
@@ -231,6 +236,8 @@ export function cloudflareChunks(userOptions = {}) {
   const warnedSkipEnvs = new Set();
   /** @type {Map<string, number>} */
   const envStartTimes = new Map();
+  /** @type {Map<string, ReturnType<typeof createPureVendorChecker>>} */
+  const envPureCheckers = new Map();
   let rootDir = process.cwd();
 
   return {
@@ -283,6 +290,9 @@ export function cloudflareChunks(userOptions = {}) {
         multiEntryEnvs.add(name);
       }
 
+      const pureChecker = createPureVendorChecker();
+      envPureCheckers.set(name, pureChecker);
+
       const codeSplitting =
         strategy === "monolith" && multiInput
           ? undefined
@@ -292,6 +302,7 @@ export function cloudflareChunks(userOptions = {}) {
               vendorMinSize,
               vendorMaxSize,
               includeVersionInChunkName,
+              isPureVendor: pureChecker.isPureVendor,
             });
 
       if (strategy === "monolith" && multiInput) {
@@ -347,6 +358,7 @@ export function cloudflareChunks(userOptions = {}) {
         );
       }
 
+      envPureCheckers.get(envName)?.clear();
       envStartTimes.set(envName, performance.now());
     },
 
