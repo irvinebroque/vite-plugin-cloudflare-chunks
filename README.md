@@ -96,7 +96,7 @@ See [`src/index.d.ts`](./src/index.d.ts) for full TypeScript definitions:
 - `heavyHitterMinSize`: bytes (default `50_000`, env `CF_CHUNKS_HEAVY_MIN_SIZE`)
 - `vendorMinSize`: bytes (default `20_000`, env `CF_CHUNKS_VENDOR_MIN_SIZE`)
 - `vendorMaxSize`: bytes (default `2_000_000`, env `CF_CHUNKS_VENDOR_MAX_SIZE`)
-- `strictExecutionOrder`: boolean (default `true`)
+- `strictExecutionOrder`: boolean (default `true`, env `CF_CHUNKS_STRICT_EXECUTION_ORDER`)
 - `includeVersionInChunkName`: boolean (default `true`)
 - `chunkDir`: string (default `"pkg"`)
 - `environments`: explicit `string[]` override
