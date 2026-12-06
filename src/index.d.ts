@@ -44,6 +44,24 @@ export interface CloudflareChunksOptions {
   vendorMaxSize?: number;
 
   /**
+   * Group `node_modules` chunks by which Rolldown entries use them and disable
+   * recursive dependency pulling (`includeDependenciesRecursively: false`) so
+   * app/virtual route loaders stay out of shared vendor chunks. Applies to
+   * `vendor-split`, `adaptive`, `adaptive-100k`, and `per-package` (ignored
+   * with a warning on `baseline` and `monolith`). Experimental and off by
+   * default. Override via `CF_CHUNKS_ENTRIES_AWARE`.
+   */
+  vendorEntriesAware?: boolean;
+
+  /**
+   * Optional Rolldown `entriesAwareMergeThreshold` (in bytes) when
+   * `vendorEntriesAware` is enabled. Merges small entry-aware vendor subgroups
+   * below this size into their closest entry-set neighbor to curb chunk
+   * fragmentation. Override via `CF_CHUNKS_ENTRIES_AWARE_MERGE_THRESHOLD`.
+   */
+  vendorEntriesAwareMergeThreshold?: number;
+
+  /**
    * Enable Rolldown's `output.strictExecutionOrder` to prevent silent top-level
    * initialization-order inversions when splitting packages (default: `true`).
    */

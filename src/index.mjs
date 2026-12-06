@@ -16,6 +16,16 @@ const VALID_STRATEGIES = new Set([
 
 const NODE_MODULES_RE = /[/\\]node_modules[/\\]/;
 
+// Matches Rolldown's default_sanitize_relative_file_name plus `\` so escaped
+// virtual IDs are not treated as path separators by Workers' URL-based module
+// resolution.
+const ROLLDOWN_AND_WORKERS_INVALID_CHARS_RE =
+  /[\u0000-\u001f\u007f"#$%&*+,:;<=>?\\[\]^`{|}]/g;
+// When composing a custom user sanitizer, preserve its policy for other
+// characters while still stripping backslashes, control chars, and URL
+// delimiters that break Workers module resolution.
+const WORKERS_UNSAFE_CHARS_RE = /[\\\u0000-\u001f\u007f<>:"|?*#%]/g;
+
 /**
  * @param {string | undefined} raw
  * @param {number} fallback
@@ -110,6 +120,8 @@ function isVendorChunk(chunk) {
  *   heavyHitterMinSize: number,
  *   vendorMinSize: number,
  *   vendorMaxSize: number,
+ *   vendorEntriesAware: boolean,
+ *   vendorEntriesAwareMergeThreshold: number | undefined,
  *   includeVersionInChunkName: boolean,
  * }} opts
  */
@@ -119,12 +131,24 @@ function buildCodeSplitting(opts) {
     heavyHitterMinSize,
     vendorMinSize,
     vendorMaxSize,
+    vendorEntriesAware,
+    vendorEntriesAwareMergeThreshold,
     includeVersionInChunkName,
   } = opts;
 
   if (strategy === "monolith") {
     return false;
   }
+
+  const entriesAwareOpts = vendorEntriesAware
+    ? {
+        entriesAware: true,
+        includeDependenciesRecursively: false,
+        ...(vendorEntriesAwareMergeThreshold !== undefined && {
+          entriesAwareMergeThreshold: vendorEntriesAwareMergeThreshold,
+        }),
+      }
+    : {};
 
   if (strategy === "vendor-split") {
     return {
@@ -135,6 +159,7 @@ function buildCodeSplitting(opts) {
           priority: 10,
           minSize: vendorMinSize,
           maxSize: vendorMaxSize,
+          ...entriesAwareOpts,
         },
       ],
     };
@@ -153,6 +178,7 @@ function buildCodeSplitting(opts) {
           test: NODE_MODULES_RE,
           priority: 10,
           minSize: 0,
+          ...entriesAwareOpts,
         },
       ],
     };
@@ -172,6 +198,7 @@ function buildCodeSplitting(opts) {
         test: NODE_MODULES_RE,
         priority: 20,
         minSize: heavyMin,
+        ...entriesAwareOpts,
       },
       {
         name: "vendor-rest",
@@ -179,6 +206,7 @@ function buildCodeSplitting(opts) {
         priority: 10,
         minSize: vendorMinSize,
         maxSize: vendorMaxSize,
+        ...entriesAwareOpts,
       },
     ],
   };
@@ -213,6 +241,33 @@ export function cloudflareChunks(userOptions = {}) {
     process.env.CF_CHUNKS_VENDOR_MAX_SIZE,
     userOptions.vendorMaxSize ?? 2_000_000
   );
+  const requestedEntriesAware = parseEnvBool(
+    process.env.CF_CHUNKS_ENTRIES_AWARE,
+    userOptions.vendorEntriesAware ?? false
+  );
+  const supportsEntriesAware =
+    strategy === "vendor-split" ||
+    strategy === "adaptive" ||
+    strategy === "adaptive-100k" ||
+    strategy === "per-package";
+  if (requestedEntriesAware && !supportsEntriesAware) {
+    console.warn(
+      `[cloudflare-chunks] Ignoring vendorEntriesAware on strategy "${strategy}" ` +
+        `because it defines no vendor groups.`
+    );
+  }
+  const vendorEntriesAware = supportsEntriesAware && requestedEntriesAware;
+  const rawMergeThreshold = process.env.CF_CHUNKS_ENTRIES_AWARE_MERGE_THRESHOLD;
+  const vendorEntriesAwareMergeThreshold =
+    vendorEntriesAware &&
+    (rawMergeThreshold !== undefined ||
+      userOptions.vendorEntriesAwareMergeThreshold !== undefined)
+      ? parseEnvBytes(
+          rawMergeThreshold,
+          userOptions.vendorEntriesAwareMergeThreshold ?? 0
+        )
+      : undefined;
+  const reportStrategy = vendorEntriesAware ? `${strategy}-entries-aware` : strategy;
   const strictExecutionOrder = userOptions.strictExecutionOrder ?? true;
   const includeVersionInChunkName =
     userOptions.includeVersionInChunkName ?? true;
@@ -306,6 +361,8 @@ export function cloudflareChunks(userOptions = {}) {
               heavyHitterMinSize,
               vendorMinSize,
               vendorMaxSize,
+              vendorEntriesAware,
+              vendorEntriesAwareMergeThreshold,
               includeVersionInChunkName,
             });
 
@@ -407,6 +464,20 @@ export function cloudflareChunks(userOptions = {}) {
         changed = true;
       }
 
+      if (vendorEntriesAware && next.sanitizeFileName !== false) {
+        const userSanitizer = next.sanitizeFileName;
+        next = {
+          ...next,
+          sanitizeFileName(name) {
+            if (typeof userSanitizer === "function") {
+              return userSanitizer(name).replace(WORKERS_UNSAFE_CHARS_RE, "_");
+            }
+            return name.replace(ROLLDOWN_AND_WORKERS_INVALID_CHARS_RE, "_");
+          },
+        };
+        changed = true;
+      }
+
       return changed ? next : null;
     },
 
@@ -475,7 +546,7 @@ export function cloudflareChunks(userOptions = {}) {
 
       const outDir = path.resolve(rootDir, reportDir);
       const safeEnv = envName.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const reportStem = `${safeEnv}--${strategy}`;
+      const reportStem = `${safeEnv}--${reportStrategy}`;
       const reportPath = path.join(
         outDir,
         benchmarkCase ? `${reportStem}--${benchmarkCase}.json` : `${reportStem}.json`
@@ -497,7 +568,7 @@ export function cloudflareChunks(userOptions = {}) {
         schemaVersion: 1,
         timestamp: new Date().toISOString(),
         environment: envName,
-        strategy,
+        strategy: reportStrategy,
         ...(benchmarkCase && { benchmarkCase, diffVsReference }),
         ...(strategy === "monolith" && multiEntryEnvs.has(envName) && {
           multiEntryFallback: true,
@@ -511,6 +582,10 @@ export function cloudflareChunks(userOptions = {}) {
                 : heavyHitterMinSize,
           vendorMinSize: strategy === "baseline" ? null : vendorMinSize,
           vendorMaxSize: strategy === "baseline" ? null : vendorMaxSize,
+          vendorEntriesAware: strategy === "baseline" ? null : vendorEntriesAware,
+          ...(vendorEntriesAwareMergeThreshold !== undefined && {
+            vendorEntriesAwareMergeThreshold,
+          }),
           strictExecutionOrder: strategy === "baseline"
             ? _outputOptions.strictExecutionOrder ?? null
             : strategy !== "monolith" && strictExecutionOrder,
@@ -550,7 +625,7 @@ export function cloudflareChunks(userOptions = {}) {
         : "";
 
       console.log(
-        `\n[cloudflare-chunks] env=${envName} strategy=${strategy} ` +
+        `\n[cloudflare-chunks] env=${envName} strategy=${reportStrategy} ` +
           `chunks=${chunkSummaries.length} raw=${formatKiB(totalRawBytes)} ` +
           `gzip=${formatKiB(totalGzipBytes)} static=${formatKiB(staticSummary.gzipBytes)} ` +
           `entry=${formatKiB(entryRawBytes)} vendor=${formatKiB(vendorRawBytes)}` +

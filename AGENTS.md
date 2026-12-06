@@ -143,6 +143,7 @@ Compare each candidate with `baseline` across `Total Gzip`, `Static Graph Gzip`,
 - **Medium Worker (`100 KB – 500 KB`) with few large deps:** compare `baseline`, `vendor-split`, and `adaptive`; prefer whichever gives `>= 70%` byte retention across both `entry-edit` and `route-edit` without inflating `Static Graph Gzip` or adding `> 2%` gzip overhead.
 - **Larger Worker (`> 500 KB`) or heavy frameworks/SDKs (React, Zod, Hono, AI SDK, Drizzle, etc.):** compare `baseline`, `adaptive` (50 KB threshold), and `adaptive-100k` (100 KB threshold). Watch for static-graph inflation or route-edit cascades on Workers that already split lazy routes.
 - **Watch out for:**
+  - If `Static Graph Gzip` grows noticeably vs `baseline` or `route-edit` retention collapses on a Worker with dynamic `import()` routes, also benchmark `CF_CHUNKS_ENTRIES_AWARE=true` (and tune `CF_CHUNKS_ENTRIES_AWARE_MERGE_THRESHOLD` if chunk count climbs).
   - If `gzip` overhead is `> 5%` or chunk count is `> 30`, try raising `heavyHitterMinSize` (e.g. `100_000` or `150_000`).
   - If a framework plugin already configures `rolldownOptions.output.codeSplitting`, note what it was doing and whether `cloudflareChunks` helped or conflicted.
 

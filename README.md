@@ -112,6 +112,34 @@ production cache hit rates are measured separately. Builds without
 
 ---
 
+## Experimental entry-aware vendor grouping
+
+Set `vendorEntriesAware: true` (or `CF_CHUNKS_ENTRIES_AWARE=true`) to group
+`node_modules` chunks by which Rolldown entries use them (`entriesAware: true`)
+and disable recursive pulling of non-`node_modules` modules into vendor groups
+(`includeDependenciesRecursively: false`). Applies to `vendor-split`,
+`adaptive`, `adaptive-100k`, and `per-package` (warns and is ignored on
+`baseline` and `monolith`).
+
+```ts
+cloudflareChunks({ strategy: "vendor-split", vendorEntriesAware: true })
+```
+
+Sharing dependencies across eager and lazy routes — or pulling framework route
+loaders into a vendor group — can enlarge the static import graph and spread
+filename changes. Entry-aware groups preserve eager/lazy boundaries at the cost
+of more chunks, a slightly larger total bundle, or shared-chunk renaming when
+routes are added or removed. On large multi-route Workers, set
+`vendorEntriesAwareMergeThreshold` (or `CF_CHUNKS_ENTRIES_AWARE_MERGE_THRESHOLD`)
+to merge tiny subgroups into their closest neighbor.
+
+When enabled, the plugin preserves Rolldown's default filename sanitization
+characters while also replacing backslashes (`\`) from virtual IDs so Workers'
+URL-based module loader does not treat them as path separators (respecting
+explicit `sanitizeFileName: false`). Benchmark both settings on your Worker and
+smoke-test the emitted modules in `workerd`. Reports for opt-in builds use a
+separate `-entries-aware` suffix.
+
 ## Built-In Safety Guardrails
 
 - **Worker environments only:** Targets environments whose `resolve.conditions` include `"workerd"` — never leaks `pkg/` chunks into your `client` browser build.
@@ -129,6 +157,8 @@ See [`src/index.d.ts`](./src/index.d.ts) for full TypeScript definitions:
 - `strategy`: `"baseline" | "adaptive" | "adaptive-100k" | "vendor-split" | "per-package" | "monolith"`
 - `heavyHitterMinSize`: bytes (default `50_000`, env `CF_CHUNKS_HEAVY_MIN_SIZE`)
 - `vendorMinSize`: bytes (default `20_000`, env `CF_CHUNKS_VENDOR_MIN_SIZE`)
+- `vendorEntriesAware`: boolean (experimental, default `false`, env `CF_CHUNKS_ENTRIES_AWARE`)
+- `vendorEntriesAwareMergeThreshold`: bytes (optional when `vendorEntriesAware` is enabled, env `CF_CHUNKS_ENTRIES_AWARE_MERGE_THRESHOLD`)
 - `vendorMaxSize`: bytes (default `2_000_000`, env `CF_CHUNKS_VENDOR_MAX_SIZE`)
 - `strictExecutionOrder`: boolean (default `true`)
 - `includeVersionInChunkName`: boolean (default `true`)
