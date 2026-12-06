@@ -70,6 +70,7 @@ npx cf-chunks-report
 
 | Strategy | Behavior |
 |---|---|
+| `default` | Report-only passthrough with zero Rolldown changes — captures the unmodified baseline on already-split / multi-entry frameworks (Astro, SvelteKit, etc.). |
 | `adaptive` *(default)* | `node_modules` packages `>= 50 KB` get their own versioned chunk (`pkg/<name>-v<ver>-<hash>.js`); remaining `node_modules` batch into `vendor-rest` (`minSize: 20 KB`, `maxSize: 2 MB`). Small Workers with `< 20 KB` of deps automatically stay a single monolith. |
 | `adaptive-100k` | Same as `adaptive`, with a `100 KB` heavy-hitter threshold. |
 | `vendor-split` | 2-chunk split: `index.js` + `vendor` (`minSize: 20 KB`, `maxSize: 2 MB`). |

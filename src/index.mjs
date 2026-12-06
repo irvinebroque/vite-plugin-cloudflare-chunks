@@ -5,6 +5,7 @@ import { gzipSync } from "node:zlib";
 import { createPackageNamer } from "./package-name.mjs";
 
 const VALID_STRATEGIES = new Set([
+  "default",
   "adaptive",
   "adaptive-100k",
   "vendor-split",
@@ -13,6 +14,68 @@ const VALID_STRATEGIES = new Set([
 ]);
 
 const NODE_MODULES_RE = /[/\\]node_modules[/\\]/;
+
+/**
+ * Runtime/bundler builtin modules that are expected inside vendor chunks and
+ * should not trigger impure-vendor warnings.
+ * @param {string} id
+ * @returns {boolean}
+ */
+function isBundlerOrRuntimeBuiltin(id) {
+  return (
+    id.startsWith("node:") ||
+    id.startsWith("cloudflare:") ||
+    id.startsWith("builtin:") ||
+    id.startsWith("\0builtin:") ||
+    id.startsWith("\0rolldown/") ||
+    id.startsWith("\0commonjs")
+  );
+}
+
+/**
+ * Compute static-import (eager startup) metrics by walking `chunk.imports`
+ * from all entry chunks in the emitted bundle.
+ *
+ * @param {Array<{ fileName: string, isEntry: boolean, imports?: string[] }>} chunks
+ * @param {Map<string, { rawBytes: number, gzipBytes: number }>} metricsByFile
+ * @returns {{ eagerChunks: number, eagerRawBytes: number, eagerGzipBytes: number }}
+ */
+function computeEagerStartup(chunks, metricsByFile) {
+  /** @type {Map<string, { fileName: string, isEntry: boolean, imports?: string[] }>} */
+  const byFile = new Map(chunks.map((c) => [c.fileName, c]));
+  /** @type {Set<string>} */
+  const visited = new Set();
+  const queue = chunks.filter((c) => c.isEntry).map((c) => c.fileName);
+
+  while (queue.length > 0) {
+    const fileName = /** @type {string} */ (queue.pop());
+    if (visited.has(fileName)) continue;
+    const chunk = byFile.get(fileName);
+    if (!chunk) continue;
+    visited.add(fileName);
+    for (const imp of chunk.imports ?? []) {
+      if (!visited.has(imp) && byFile.has(imp)) {
+        queue.push(imp);
+      }
+    }
+  }
+
+  let eagerRawBytes = 0;
+  let eagerGzipBytes = 0;
+  for (const fileName of visited) {
+    const m = metricsByFile.get(fileName);
+    if (m) {
+      eagerRawBytes += m.rawBytes;
+      eagerGzipBytes += m.gzipBytes;
+    }
+  }
+
+  return {
+    eagerChunks: visited.size,
+    eagerRawBytes,
+    eagerGzipBytes,
+  };
+}
 
 /**
  * @param {string | undefined} raw
@@ -228,6 +291,8 @@ export function cloudflareChunks(userOptions = {}) {
   /** @type {Set<string>} */
   const multiEntryEnvs = new Set();
   /** @type {Set<string>} */
+  const monolithFallbackEnvs = new Set();
+  /** @type {Set<string>} */
   const warnedSkipEnvs = new Set();
   /** @type {Map<string, number>} */
   const envStartTimes = new Map();
@@ -276,6 +341,12 @@ export function cloudflareChunks(userOptions = {}) {
 
       activeEnvs.add(name);
 
+      // Report-only passthrough: capture baseline metrics without modifying
+      // Rolldown's codeSplitting, strictExecutionOrder, or chunkFileNames.
+      if (strategy === "default") {
+        return;
+      }
+
       const input =
         config.build?.rolldownOptions?.input ?? config.build?.rollupOptions?.input;
       const multiInput = isMultiInput(input);
@@ -295,6 +366,7 @@ export function cloudflareChunks(userOptions = {}) {
             });
 
       if (strategy === "monolith" && multiInput) {
+        monolithFallbackEnvs.add(name);
         console.warn(
           `[cloudflare-chunks] Environment "${name}" has multiple entry points; ` +
             `Rolldown does not support codeSplitting: false on multi-entry builds. ` +
@@ -360,6 +432,7 @@ export function cloudflareChunks(userOptions = {}) {
       // Safety fallback for frameworks (Astro, SvelteKit) that add multiple
       // entries after configEnvironment() runs.
       if (next.codeSplitting === false && multiEntryEnvs.has(envName)) {
+        monolithFallbackEnvs.add(envName);
         console.warn(
           `[cloudflare-chunks] Environment "${envName}" has multiple entry points; ` +
             `clearing codeSplitting: false and using Rolldown's default baseline for "monolith".`
@@ -427,6 +500,10 @@ export function cloudflareChunks(userOptions = {}) {
       let totalGzipBytes = 0;
       let entryRawBytes = 0;
       let vendorRawBytes = 0;
+      /** @type {Map<string, { rawBytes: number, gzipBytes: number }>} */
+      const metricsByFile = new Map();
+      /** @type {Array<{ fileName: string, nonVendorModuleCount: number }>} */
+      const impureVendorChunks = [];
 
       const chunkSummaries = chunks
         .map((chunk) => {
@@ -434,14 +511,31 @@ export function cloudflareChunks(userOptions = {}) {
           const rawBytes = buf.byteLength;
           const gzipBytes = gzipSync(buf, { level: 6 }).byteLength;
           const sha256 = createHash("sha256").update(buf).digest("hex").slice(0, 16);
-          const moduleCount = Object.keys(chunk.modules ?? {}).length;
+          const modIds = Object.keys(chunk.modules ?? {});
+          const moduleCount = modIds.length;
 
+          metricsByFile.set(chunk.fileName, { rawBytes, gzipBytes });
           totalRawBytes += rawBytes;
           totalGzipBytes += gzipBytes;
           if (chunk.isEntry) {
             entryRawBytes += rawBytes;
           } else if (isVendorChunk(chunk)) {
             vendorRawBytes += rawBytes;
+            if (
+              chunk.name.startsWith("pkg-") ||
+              chunk.name === "vendor" ||
+              chunk.name.startsWith("vendor-")
+            ) {
+              const nonVendor = modIds.filter(
+                (id) => !NODE_MODULES_RE.test(id) && !isBundlerOrRuntimeBuiltin(id)
+              );
+              if (nonVendor.length > 0) {
+                impureVendorChunks.push({
+                  fileName: chunk.fileName,
+                  nonVendorModuleCount: nonVendor.length,
+                });
+              }
+            }
           }
 
           return {
@@ -455,6 +549,16 @@ export function cloudflareChunks(userOptions = {}) {
           };
         })
         .sort((a, b) => b.rawBytes - a.rawBytes);
+
+      const eager = computeEagerStartup(chunks, metricsByFile);
+
+      if (impureVendorChunks.length > 0) {
+        this.warn(
+          `[cloudflare-chunks] ${impureVendorChunks.length} vendor chunk(s) in "${envName}" ` +
+            `captured non-node_modules modules (${impureVendorChunks.map((c) => `${c.fileName}: ${c.nonVendorModuleCount}`).join(", ")}). ` +
+            `This can happen when a framework package imports a virtual manifest or app module.`
+        );
+      }
 
       const outDir = path.resolve(rootDir, reportDir);
       const safeEnv = envName.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -495,6 +599,7 @@ export function cloudflareChunks(userOptions = {}) {
         timestamp: new Date().toISOString(),
         environment: envName,
         strategy,
+        monolithFallback: strategy === "monolith" && monolithFallbackEnvs.has(envName),
         options: {
           heavyHitterMinSize:
             strategy === "adaptive-100k" && heavyHitterMinSize === 50_000
@@ -502,7 +607,10 @@ export function cloudflareChunks(userOptions = {}) {
               : heavyHitterMinSize,
           vendorMinSize,
           vendorMaxSize,
-          strictExecutionOrder: strategy !== "monolith" ? strictExecutionOrder : false,
+          strictExecutionOrder:
+            strategy !== "monolith" && strategy !== "default"
+              ? strictExecutionOrder
+              : false,
         },
         rolldownVersion: this.meta?.rolldownVersion ?? null,
         buildDurationMs,
@@ -516,7 +624,11 @@ export function cloudflareChunks(userOptions = {}) {
             totalRawBytes > 0
               ? Number(((vendorRawBytes / totalRawBytes) * 100).toFixed(1))
               : 0,
+          eagerChunks: eager.eagerChunks,
+          eagerRawBytes: eager.eagerRawBytes,
+          eagerGzipBytes: eager.eagerGzipBytes,
         },
+        impureVendorChunks,
         diffVsPrevious,
         chunks: chunkSummaries,
       };
@@ -539,8 +651,8 @@ export function cloudflareChunks(userOptions = {}) {
       console.log(
         `\n[cloudflare-chunks] env=${envName} strategy=${strategy} ` +
           `chunks=${chunkSummaries.length} raw=${formatKB(totalRawBytes)} ` +
-          `gzip=${formatKB(totalGzipBytes)} entry=${formatKB(entryRawBytes)} ` +
-          `vendor=${formatKB(vendorRawBytes)}` +
+          `gzip=${formatKB(totalGzipBytes)} eager=${formatKB(eager.eagerRawBytes)} (${eager.eagerChunks}ch) ` +
+          `entry=${formatKB(entryRawBytes)} vendor=${formatKB(vendorRawBytes)}` +
           (buildDurationMs !== null ? ` build=${buildDurationMs}ms` : "") +
           diffNote
       );

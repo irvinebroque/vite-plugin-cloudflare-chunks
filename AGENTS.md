@@ -89,7 +89,7 @@ CF_CHUNKS_STRATEGY=adaptive      npx vite build
 CF_CHUNKS_STRATEGY=per-package   npx vite build
 ```
 
-*(Substitute the project's actual build command, e.g., `pnpm build` or `cf build`, if it wraps `vite build`.)*
+*(Substitute the project's actual build command, e.g., `pnpm build` or `cf build`, if it wraps `vite build`. On multi-entry / already-split frameworks like Astro or SvelteKit, also run `CF_CHUNKS_STRATEGY=default` to capture an unmodified no-plugin baseline.)*
 
 ---
 
@@ -99,7 +99,7 @@ The main reason to split a Worker statically is **bytecode / module cache reuse 
 
 To measure real byte-level cache reuse:
 
-1. Pick a single app source file (e.g., the main Worker entry or a route handler) and make a **trivial 1-line behavioral change** that won't be dead-code-eliminated (for example, add a response header or log string like `const __chunkBenchMarker = "edit-1";` referenced in a handler).
+1. Pick a single app source file (e.g., the main Worker entry or a route handler) and make a **trivial 1-line behavioral change** that won't be dead-code-eliminated (for example, add a response header or log string like `const __chunkBenchMarker = "edit-1";` referenced in a handler). On multi-route / dynamic-`import()` Workers (Astro, React Router, TanStack Start, etc.), prefer testing a **leaf route** as well as the entry file — leaf-route edits catch hash cascades where a route manifest was accidentally pulled into a shared vendor chunk.
 2. Re-run the builds **without deleting `.cloudflare/chunk-report`** — the plugin automatically diffs each chunk's SHA-256 hash against the previous build of the same strategy and records `% bytes unchanged`:
    ```bash
    CF_CHUNKS_STRATEGY=monolith      npx vite build
@@ -147,6 +147,8 @@ Use these guidelines when recommending a strategy to the user:
 - **Larger Worker (`> 500 KB`) or heavy frameworks/SDKs (React, Zod, Hono, AI SDK, Drizzle, etc.):** `adaptive` (50 KB threshold) or `adaptive-100k` (100 KB threshold) usually wins — high cache reuse on app edits *and* on single-package upgrades, without `per-package`'s chunk explosion.
 - **Watch out for:**
   - If `gzip` overhead is `> 5%` or chunk count is `> 30`, try raising `heavyHitterMinSize` (e.g. `100_000` or `150_000`).
+  - Check the **Eager Startup** column on Workers that use dynamic `import()`: if eager startup JS grows significantly vs baseline, vendor grouping may be pulling lazy-only dependencies into the static entry graph.
+  - Check for impure-vendor warnings (non-`node_modules` app or virtual manifest modules captured inside a `pkg-*` / `vendor*` chunk), which can cause route-edit hash cascades.
   - If a framework plugin already configures `rolldownOptions.output.codeSplitting`, note what it was doing and whether `cloudflareChunks` helped or conflicted.
 
 Ask the user if they want to **keep** the plugin configured with the winning strategy or **revert** `package.json` / `vite.config.ts` after benchmarking.

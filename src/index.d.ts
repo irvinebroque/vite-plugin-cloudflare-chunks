@@ -1,6 +1,7 @@
 import type { Plugin } from "vite";
 
 export type ChunkStrategy =
+  | "default"
   | "adaptive"
   | "adaptive-100k"
   | "vendor-split"
@@ -12,8 +13,10 @@ export interface CloudflareChunksOptions {
    * Chunking strategy to apply to Cloudflare Worker environments.
    * Can also be overridden at build time via `CF_CHUNKS_STRATEGY`.
    *
+   * - `"default"`: report-only passthrough with zero Rolldown config changes
+   *   (useful as an unmodified baseline on multi-entry / already-split frameworks).
    * - `"adaptive"` (default): `>= 50 KB` node_modules packages get their own
-   *   versioned chunk; remaining node_modules batch into `vendor-rest` (`>= 50 KB`).
+   *   versioned chunk; remaining node_modules batch into `vendor-rest` (`>= 20 KB`).
    *   Small Workers stay a single monolith automatically.
    * - `"adaptive-100k"`: same as `"adaptive"` with a `100 KB` heavy-hitter threshold.
    * - `"vendor-split"`: 2-chunk split (`index.js` + `vendor` for node_modules).
