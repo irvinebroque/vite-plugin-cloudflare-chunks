@@ -71,6 +71,28 @@ function supportsGroupDebugName(rolldownVersion) {
 }
 
 /**
+ * Rolldown added `codeSplitting.groups[].tags` (including `$initial`) in
+ * 1.0.0-rc.16. All Rolldown 1.x GA releases (Vite 8+) support it; older
+ * pre-1.0.0-rc.16 builds reject the unknown `tags` key.
+ * @param {string | undefined} rolldownVersion
+ * @returns {boolean}
+ */
+function supportsGroupTags(rolldownVersion) {
+  if (!rolldownVersion) return true;
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?/.exec(rolldownVersion);
+  if (!m) return true;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  const rc = m[4] !== undefined ? Number(m[4]) : null;
+  if (major > 1) return true;
+  if (major < 1) return false;
+  if (minor > 0 || patch > 0) return true;
+  // 1.0.0 GA (no prerelease) or 1.0.0-rc.16+
+  return rc === null ? !rolldownVersion.includes("-") : rc >= 16;
+}
+
+/**
  * Detect whether a Rolldown/Rollup `input` option defines multiple entry points.
  * Rolldown rejects `output.codeSplitting: false` on multi-entry builds.
  * @param {unknown} input
@@ -130,6 +152,14 @@ function buildCodeSplitting(opts) {
         {
           name: "vendor",
           test: NODE_MODULES_RE,
+          tags: ["$initial"],
+          priority: 20,
+          minSize: vendorMinSize,
+          maxSize: vendorMaxSize,
+        },
+        {
+          name: "vendor-async",
+          test: NODE_MODULES_RE,
           priority: 10,
           minSize: vendorMinSize,
           maxSize: vendorMaxSize,
@@ -147,7 +177,15 @@ function buildCodeSplitting(opts) {
       groups: [
         {
           name: (id) => pkgNamer(id),
-          debugName: "cf-per-package",
+          debugName: "cf-per-package-initial",
+          test: NODE_MODULES_RE,
+          tags: ["$initial"],
+          priority: 20,
+          minSize: 0,
+        },
+        {
+          name: (id) => pkgNamer(id),
+          debugName: "cf-per-package-async",
           test: NODE_MODULES_RE,
           priority: 10,
           minSize: 0,
@@ -166,13 +204,29 @@ function buildCodeSplitting(opts) {
     groups: [
       {
         name: (id) => pkgNamer(id),
-        debugName: "cf-heavy-hitters",
+        debugName: "cf-heavy-hitters-initial",
+        test: NODE_MODULES_RE,
+        tags: ["$initial"],
+        priority: 30,
+        minSize: heavyMin,
+      },
+      {
+        name: (id) => pkgNamer(id),
+        debugName: "cf-heavy-hitters-async",
         test: NODE_MODULES_RE,
         priority: 20,
         minSize: heavyMin,
       },
       {
         name: "vendor-rest",
+        test: NODE_MODULES_RE,
+        tags: ["$initial"],
+        priority: 15,
+        minSize: vendorMinSize,
+        maxSize: vendorMaxSize,
+      },
+      {
+        name: "vendor-async",
         test: NODE_MODULES_RE,
         priority: 10,
         minSize: vendorMinSize,
@@ -368,26 +422,46 @@ export function cloudflareChunks(userOptions = {}) {
         changed = true;
       }
 
-      // Strip `debugName` on Rolldown < 1.3 (e.g. Vite 8.1.x / Rolldown 1.1.x)
+      // Strip `debugName` on Rolldown < 1.3 and `tags` on pre-1.0.0-rc.16
       // where the schema rejects unknown keys on codeSplitting.groups[].
       if (
         next.codeSplitting &&
         typeof next.codeSplitting === "object" &&
-        Array.isArray(next.codeSplitting.groups) &&
-        !supportsGroupDebugName(this.meta?.rolldownVersion)
+        Array.isArray(next.codeSplitting.groups)
       ) {
-        const cleanedGroups = next.codeSplitting.groups.map((g) => {
-          if (g && typeof g === "object" && "debugName" in g) {
-            const { debugName: _omit, ...rest } = g;
-            return rest;
+        const stripDebugName = !supportsGroupDebugName(this.meta?.rolldownVersion);
+        const stripTags = !supportsGroupTags(this.meta?.rolldownVersion);
+
+        if (stripDebugName || stripTags) {
+          let groups = next.codeSplitting.groups;
+          if (stripTags) {
+            // Keep only the `$initial` group (with `tags` removed) when tags
+            // are unsupported so we don't leave redundant duplicate groups.
+            groups = groups
+              .filter((g) => !(g && typeof g === "object" && !("tags" in g)))
+              .map((g) => {
+                if (g && typeof g === "object" && "tags" in g) {
+                  const { tags: _omitTags, ...rest } = g;
+                  return rest;
+                }
+                return g;
+              });
           }
-          return g;
-        });
-        next = {
-          ...next,
-          codeSplitting: { ...next.codeSplitting, groups: cleanedGroups },
-        };
-        changed = true;
+          if (stripDebugName) {
+            groups = groups.map((g) => {
+              if (g && typeof g === "object" && "debugName" in g) {
+                const { debugName: _omit, ...rest } = g;
+                return rest;
+              }
+              return g;
+            });
+          }
+          next = {
+            ...next,
+            codeSplitting: { ...next.codeSplitting, groups },
+          };
+          changed = true;
+        }
       }
 
       return changed ? next : null;
