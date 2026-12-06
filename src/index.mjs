@@ -4,6 +4,7 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { BENCHMARK_CASES, compareWithReport, staticGraph } from "./benchmark.mjs";
 import { createPackageNamer } from "./package-name.mjs";
+import { stableChunkFileNames } from "./stable-chunk-names.mjs";
 
 const VALID_STRATEGIES = new Set([
   "baseline",
@@ -267,7 +268,29 @@ export function cloudflareChunks(userOptions = {}) {
           userOptions.vendorEntriesAwareMergeThreshold ?? 0
         )
       : undefined;
-  const reportStrategy = vendorEntriesAware ? `${strategy}-entries-aware` : strategy;
+  const requestedStableNames = parseEnvBool(
+    process.env.CF_CHUNKS_STABLE_NAMES,
+    userOptions.stableChunkNames ?? false
+  );
+  if (requestedStableNames && strategy === "baseline") {
+    console.warn(
+      `[cloudflare-chunks] Ignoring stableChunkNames on strategy "baseline" ` +
+        `because baseline preserves existing bundler options.`
+    );
+  }
+  const stableChunkNames = strategy !== "baseline" && requestedStableNames;
+  if (vendorEntriesAware && stableChunkNames) {
+    console.warn(
+      `[cloudflare-chunks] Combining vendorEntriesAware and stableChunkNames can ` +
+        `still rename shared vendor chunks when routes are added or removed ` +
+        `because entry-aware grouping updates vendor chunk names and membership.`
+    );
+  }
+  const reportStrategy = [
+    strategy,
+    ...(vendorEntriesAware ? ["entries-aware"] : []),
+    ...(stableChunkNames ? ["stable-names"] : []),
+  ].join("-");
   const strictExecutionOrder = userOptions.strictExecutionOrder ?? true;
   const includeVersionInChunkName =
     userOptions.includeVersionInChunkName ?? true;
@@ -374,9 +397,19 @@ export function cloudflareChunks(userOptions = {}) {
         );
       }
 
-      const chunkFileNames = chunkDir
-        ? `${chunkDir}/[name]-[hash].js`
-        : `[name]-[hash].js`;
+      if (strategy === "monolith" && !multiInput && stableChunkNames) {
+        console.warn(
+          `[cloudflare-chunks] Single-entry "monolith" emits no non-entry chunks; ` +
+            `stableChunkNames has no effect unless multiple entries trigger Rolldown's splitting fallback.`
+        );
+      }
+
+      const hashedPattern = chunkDir ? `${chunkDir}/[name]-[hash].js` : "[name]-[hash].js";
+      // Vite resolves the project root after configEnvironment runs.
+      let stableName;
+      const chunkFileNames = stableChunkNames
+        ? (chunk) => (stableName ??= stableChunkFileNames(rootDir, chunkDir))(chunk)
+        : hashedPattern;
 
       return {
         build: {
@@ -586,6 +619,7 @@ export function cloudflareChunks(userOptions = {}) {
           ...(vendorEntriesAwareMergeThreshold !== undefined && {
             vendorEntriesAwareMergeThreshold,
           }),
+          stableChunkNames: strategy === "baseline" ? null : stableChunkNames,
           strictExecutionOrder: strategy === "baseline"
             ? _outputOptions.strictExecutionOrder ?? null
             : strategy !== "monolith" && strictExecutionOrder,

@@ -140,6 +140,49 @@ explicit `sanitizeFileName: false`). Benchmark both settings on your Worker and
 smoke-test the emitted modules in `workerd`. Reports for opt-in builds use a
 separate `-entries-aware` suffix.
 
+## Experimental stable Worker chunk paths
+
+Set `stableChunkNames: true` (or `CF_CHUNKS_STABLE_NAMES=true`) to derive Worker
+chunk filenames from their module identities instead of content hashes. Editing
+a chunk can then change its bytes without rewriting the import specifiers in
+chunks that import it.
+
+```ts
+cloudflareChunks({ strategy: "vendor-split", stableChunkNames: true })
+```
+
+- **Facade chunks** (such as dynamically imported route modules) hash their
+  normalized `facadeModuleId`, so adding or removing internal helper imports
+  keeps the route filename stable.
+- **Shared/vendor chunks** (without a facade) hash their chunk name and sorted,
+  normalized `moduleIds`. Paths are normalized relative to the Vite root
+  (including `../` monorepo siblings), virtual prefixes with embedded root paths
+  are stripped, and `node_modules/` paths normalize from the last
+  `node_modules/` segment so hoisted installs and pnpm `.pnpm/` version paths do
+  not churn across checkouts or patch upgrades.
+- **Scoping:** Entry filenames and `client` browser output keep their usual
+  configuration. Ignored with a warning on `baseline`.
+
+### Caveats and interactions
+
+- **Does not shrink eager startup:** Stable paths stop filename-rewrite
+  cascades, but do not change which modules load statically at cold start.
+- **Versioned package names:** With `includeVersionInChunkName: true` (default
+  for `adaptive`, `adaptive-100k`, and `per-package`), upgrading a package
+  changes `chunk.name` (`pkg-<name>-v<ver>`), which still renames that package
+  chunk unless `includeVersionInChunkName: false`.
+- **Interaction with `vendorEntriesAware`:** Enabling both options triggers a
+  warning because entry-aware grouping encodes reaching entries into vendor
+  chunk names and membership, so adding or removing routes still renames shared
+  vendor chunks.
+- **Framework `chunkFileNames` & source maps:** Enabling `stableChunkNames`
+  replaces any framework-provided Worker `chunkFileNames` (such as Astro's
+  `chunks/` layout) and causes `.js.map` filenames to repeat across deploys with
+  different code. Use this experiment only with version-scoped Worker
+  deployments, ensure any external source-map pipeline keys maps by release or
+  Worker version ID (not filename alone), and validate module resolution with
+  your deployment tooling. Reports use a separate `-stable-names` suffix.
+
 ## Built-In Safety Guardrails
 
 - **Worker environments only:** Targets environments whose `resolve.conditions` include `"workerd"` — never leaks `pkg/` chunks into your `client` browser build.
@@ -162,6 +205,7 @@ See [`src/index.d.ts`](./src/index.d.ts) for full TypeScript definitions:
 - `vendorMaxSize`: bytes (default `2_000_000`, env `CF_CHUNKS_VENDOR_MAX_SIZE`)
 - `strictExecutionOrder`: boolean (default `true`)
 - `includeVersionInChunkName`: boolean (default `true`)
+- `stableChunkNames`: boolean (experimental, default `false`, env `CF_CHUNKS_STABLE_NAMES`)
 - `chunkDir`: string (default `"pkg"`)
 - `environments`: explicit `string[]` override
 - `override`: boolean (default `false`, `true` when `CF_CHUNKS_STRATEGY` is set)

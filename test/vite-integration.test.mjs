@@ -391,3 +391,151 @@ export default {
       casesSection.indexOf("| `vendor-split-entries-aware` |")
   );
 });
+
+test("Vite 8 / Rolldown integration: stableChunkNames is monorepo-checkout-independent, survives route import additions, and handles same-basename routes", async (t) => {
+  const vite = await loadVite();
+  if (!vite) {
+    t.skip("vite not installed in this checkout");
+    return;
+  }
+
+  const base = mkdtempSync(join(tmpdir(), "cf-chunks-vite-pr7-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+
+  function createMonorepoCheckout(checkoutDir, depVersion = "1.0.0", alphaExtra = false) {
+    const website = join(checkoutDir, "website");
+    mkdirSync(join(website, "src/routes/alpha"), { recursive: true });
+    mkdirSync(join(website, "src/routes/beta"), { recursive: true });
+    mkdirSync(join(checkoutDir, "packages/shared"), { recursive: true });
+    const pnpmDep = join(checkoutDir, `node_modules/.pnpm/demo-lib@${depVersion}/node_modules/demo-lib`);
+    mkdirSync(pnpmDep, { recursive: true });
+
+    writeFileSync(
+      join(pnpmDep, "package.json"),
+      JSON.stringify({ name: "demo-lib", version: depVersion, type: "module", main: "index.js" })
+    );
+    writeFileSync(
+      join(pnpmDep, "index.js"),
+      `${makePayload("demo", 500)}\nexport function demoTag() { return "${depVersion}:" + TABLE[0]; }\n`
+    );
+
+    writeFileSync(
+      join(checkoutDir, "packages/shared/index.js"),
+      `export function sharedHelper(label) { return "shared:" + label; }\n`
+    );
+
+    if (alphaExtra) {
+      writeFileSync(
+        join(website, "src/routes/alpha/extra-helper.js"),
+        `export const EXTRA = "added-helper";\n`
+      );
+    }
+
+    writeFileSync(
+      join(website, "src/routes/alpha/handler.js"),
+      `${alphaExtra ? 'import { EXTRA } from "./extra-helper.js";\n' : ""}import { sharedHelper } from "../../../../packages/shared/index.js";
+import { demoTag } from ${JSON.stringify(join(pnpmDep, "index.js"))};
+export function handle() { return sharedHelper("alpha" + ${alphaExtra ? '":" + EXTRA' : '":v1"'}) + ":" + demoTag(); }
+`
+    );
+
+    writeFileSync(
+      join(website, "src/routes/beta/handler.js"),
+      `import { sharedHelper } from "../../../../packages/shared/index.js";
+import { demoTag } from ${JSON.stringify(join(pnpmDep, "index.js"))};
+export function handle() { return sharedHelper("beta:v1") + ":" + demoTag(); }
+`
+    );
+
+    writeFileSync(
+      join(website, "src/entry.js"),
+      `import { demoTag } from ${JSON.stringify(join(pnpmDep, "index.js"))};
+export default {
+  async fetch(path) {
+    if (path === "/alpha") return (await import("./routes/alpha/handler.js")).handle();
+    if (path === "/beta") return (await import("./routes/beta/handler.js")).handle();
+    return "root:" + demoTag();
+  },
+};
+`
+    );
+
+    return website;
+  }
+
+  const reportDir = join(base, "reports");
+  const buildCheckout = async (websiteRoot, outName, pluginOpts) => {
+    const outDir = join(websiteRoot, outName);
+    const builder = await vite.createBuilder({
+      root: websiteRoot,
+      logLevel: "silent",
+      plugins: [
+        cloudflareChunks({
+          strategy: "vendor-split",
+          vendorMinSize: 1_000,
+          stableChunkNames: true,
+          override: true,
+          reportDir,
+          ...pluginOpts,
+        }),
+      ],
+      environments: {
+        worker: {
+          resolve: { conditions: ["workerd", "module", "browser"], noExternal: true },
+          build: {
+            outDir,
+            emptyOutDir: true,
+            minify: false,
+            rolldownOptions: {
+              input: join(websiteRoot, "src/entry.js"),
+              output: { entryFileNames: "[name].js" },
+            },
+          },
+        },
+      },
+    });
+    await builder.build(builder.environments.worker);
+    return { outDir, files: collectJsFiles(outDir) };
+  };
+
+  // 1. Two completely different monorepo checkout directories must emit IDENTICAL filenames.
+  const checkoutA = createMonorepoCheckout(join(base, "checkout-laptop"), "1.0.0", false);
+  const checkoutB = createMonorepoCheckout(join(base, "ci-workspace/deep/checkout"), "1.0.0", false);
+  const buildA = await buildCheckout(checkoutA, "dist-ref", { benchmarkCase: "reference" });
+  const buildB = await buildCheckout(checkoutB, "dist-ref", { report: false });
+  assert.deepEqual([...buildA.files.keys()].sort(), [...buildB.files.keys()].sort());
+
+  // Both same-basename routes (`alpha/handler.js` and `beta/handler.js`) get distinct `pkg/handler-*.js` names.
+  const handlerChunks = [...buildA.files.keys()].filter((f) => f.startsWith("pkg/handler-"));
+  assert.equal(handlerChunks.length, 2);
+  const entryMod = await import(pathToFileURL(join(buildA.outDir, "entry.js")).href);
+  assert.match(await entryMod.default.fetch("/alpha"), /^shared:alpha:v1:1\.0\.0:demo-/);
+  assert.match(await entryMod.default.fetch("/beta"), /^shared:beta:v1:1\.0\.0:demo-/);
+
+  // 2. Edit alpha/index.js AND add a new imported helper module -> ONLY 1 chunk changes!
+  createMonorepoCheckout(join(base, "checkout-laptop"), "1.0.0", true);
+  await buildCheckout(checkoutA, "dist-route-edit", { benchmarkCase: "route-edit" });
+  const routeEditReport = JSON.parse(
+    readFileSync(join(reportDir, "worker--vendor-split-stable-names--route-edit.json"), "utf8")
+  );
+  assert.equal(
+    routeEditReport.diffVsReference.totalChunks - routeEditReport.diffVsReference.unchangedChunks,
+    1,
+    `expected only 1 chunk changed when adding an import inside a facade route, got ${JSON.stringify(routeEditReport.diffVsReference)}`
+  );
+
+  // 3. Upgrade pnpm package version 1.0.0 -> 1.0.1 in the same checkout -> ONLY 1 chunk (vendor) changes!
+  createMonorepoCheckout(join(base, "checkout-laptop"), "1.0.1", false);
+  await buildCheckout(checkoutA, "dist-dep-update", { benchmarkCase: "dependency-update" });
+  const depUpdateReport = JSON.parse(
+    readFileSync(
+      join(reportDir, "worker--vendor-split-stable-names--dependency-update.json"),
+      "utf8"
+    )
+  );
+  assert.equal(
+    depUpdateReport.diffVsReference.totalChunks - depUpdateReport.diffVsReference.unchangedChunks,
+    1,
+    `expected only 1 chunk changed on pnpm patch upgrade, got ${JSON.stringify(depUpdateReport.diffVsReference)}`
+  );
+});
