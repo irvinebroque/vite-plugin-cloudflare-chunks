@@ -44,6 +44,13 @@ export interface CloudflareChunksOptions {
   vendorMaxSize?: number;
 
   /**
+   * Group catch-all vendor dependencies by which entries use them. Applies to
+   * vendor-split, adaptive and adaptive-100k. Experimental and off by default.
+   * Override via CF_CHUNKS_ENTRIES_AWARE.
+   */
+  vendorEntriesAware?: boolean;
+
+  /**
    * Enable Rolldown's `output.strictExecutionOrder` to prevent silent top-level
    * initialization-order inversions when splitting packages (default: `true`).
    */

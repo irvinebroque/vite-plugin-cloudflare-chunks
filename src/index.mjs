@@ -110,6 +110,7 @@ function isVendorChunk(chunk) {
  *   heavyHitterMinSize: number,
  *   vendorMinSize: number,
  *   vendorMaxSize: number,
+ *   vendorEntriesAware: boolean,
  *   includeVersionInChunkName: boolean,
  * }} opts
  */
@@ -119,6 +120,7 @@ function buildCodeSplitting(opts) {
     heavyHitterMinSize,
     vendorMinSize,
     vendorMaxSize,
+    vendorEntriesAware,
     includeVersionInChunkName,
   } = opts;
 
@@ -135,6 +137,7 @@ function buildCodeSplitting(opts) {
           priority: 10,
           minSize: vendorMinSize,
           maxSize: vendorMaxSize,
+          ...(vendorEntriesAware && { entriesAware: true }),
         },
       ],
     };
@@ -179,6 +182,7 @@ function buildCodeSplitting(opts) {
         priority: 10,
         minSize: vendorMinSize,
         maxSize: vendorMaxSize,
+        ...(vendorEntriesAware && { entriesAware: true }),
       },
     ],
   };
@@ -213,6 +217,10 @@ export function cloudflareChunks(userOptions = {}) {
     process.env.CF_CHUNKS_VENDOR_MAX_SIZE,
     userOptions.vendorMaxSize ?? 2_000_000
   );
+  const vendorEntriesAware =
+    (strategy === "vendor-split" || strategy === "adaptive" || strategy === "adaptive-100k") &&
+    parseEnvBool(process.env.CF_CHUNKS_ENTRIES_AWARE, userOptions.vendorEntriesAware ?? false);
+  const reportStrategy = vendorEntriesAware ? `${strategy}-entries-aware` : strategy;
   const strictExecutionOrder = userOptions.strictExecutionOrder ?? true;
   const includeVersionInChunkName =
     userOptions.includeVersionInChunkName ?? true;
@@ -306,6 +314,7 @@ export function cloudflareChunks(userOptions = {}) {
               heavyHitterMinSize,
               vendorMinSize,
               vendorMaxSize,
+              vendorEntriesAware,
               includeVersionInChunkName,
             });
 
@@ -407,6 +416,20 @@ export function cloudflareChunks(userOptions = {}) {
         changed = true;
       }
 
+      if (vendorEntriesAware) {
+        const userSanitizer = next.sanitizeFileName;
+        next = {
+          ...next,
+          sanitizeFileName(name) {
+            const sanitized = typeof userSanitizer === "function" ? userSanitizer(name) : name;
+            // Backslashes can survive virtual-ID escaping and be read as
+            // path separators by Workers' URL-based module resolution.
+            return sanitized.replace(/[\\\u0000-\u001f\u007f<>:"|?*#%]/g, "_");
+          },
+        };
+        changed = true;
+      }
+
       return changed ? next : null;
     },
 
@@ -475,7 +498,7 @@ export function cloudflareChunks(userOptions = {}) {
 
       const outDir = path.resolve(rootDir, reportDir);
       const safeEnv = envName.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const reportStem = `${safeEnv}--${strategy}`;
+      const reportStem = `${safeEnv}--${reportStrategy}`;
       const reportPath = path.join(
         outDir,
         benchmarkCase ? `${reportStem}--${benchmarkCase}.json` : `${reportStem}.json`
@@ -495,7 +518,7 @@ export function cloudflareChunks(userOptions = {}) {
         schemaVersion: 1,
         timestamp: new Date().toISOString(),
         environment: envName,
-        strategy,
+        strategy: reportStrategy,
         ...(benchmarkCase && { benchmarkCase, diffVsReference }),
         ...(strategy === "monolith" && multiEntryEnvs.has(envName) && {
           multiEntryFallback: true,
@@ -507,6 +530,7 @@ export function cloudflareChunks(userOptions = {}) {
               : heavyHitterMinSize,
           vendorMinSize,
           vendorMaxSize,
+          vendorEntriesAware,
           strictExecutionOrder: strategy === "baseline"
             ? _outputOptions.strictExecutionOrder ?? null
             : strategy !== "monolith" && strictExecutionOrder,
@@ -546,7 +570,7 @@ export function cloudflareChunks(userOptions = {}) {
         : "";
 
       console.log(
-        `\n[cloudflare-chunks] env=${envName} strategy=${strategy} ` +
+        `\n[cloudflare-chunks] env=${envName} strategy=${reportStrategy} ` +
           `chunks=${chunkSummaries.length} raw=${formatKB(totalRawBytes)} ` +
           `gzip=${formatKB(totalGzipBytes)} entry=${formatKB(entryRawBytes)} ` +
           `vendor=${formatKB(vendorRawBytes)}` +
