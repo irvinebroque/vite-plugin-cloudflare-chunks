@@ -58,7 +58,7 @@ function parseMajorMinor(ver) {
 }
 
 /**
- * Rolldown added `codeSplitting.groups[].debugName` in 1.3.x; older 1.1.x/1.2.x
+ * Rolldown added `codeSplitting.groups[].debugName` in 1.2.x; older 1.1.x
  * versions warn with `Invalid output options ... Expected never`.
  * @param {string | undefined} rolldownVersion
  * @returns {boolean}
@@ -67,7 +67,7 @@ function supportsGroupDebugName(rolldownVersion) {
   const parsed = parseMajorMinor(rolldownVersion);
   if (!parsed) return false;
   const [major, minor] = parsed;
-  return major > 1 || (major === 1 && minor >= 3);
+  return major > 1 || (major === 1 && minor >= 2);
 }
 
 /**
