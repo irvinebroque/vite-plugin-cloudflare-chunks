@@ -109,6 +109,22 @@ against the previous unlabeled build.
 
 ---
 
+## Experimental entry-aware vendor grouping
+
+Set `vendorEntriesAware: true` (or `CF_CHUNKS_ENTRIES_AWARE=true`) to group
+catch-all dependencies by which Rolldown entries use them. The option applies
+to `vendor` in `vendor-split` and `vendor-rest` in the adaptive strategies.
+
+```ts
+cloudflareChunks({ strategy: "vendor-split", vendorEntriesAware: true })
+```
+
+Sharing dependencies across eager and lazy routes can enlarge the static import
+graph and spread filename changes. Entry-aware groups can preserve those
+boundaries at the cost of more chunks or a larger total bundle. Benchmark both
+settings on your Worker and smoke-test the emitted modules in workerd. Reports
+for the opt-in builds have a separate `-entries-aware` suffix.
+
 ## Built-In Safety Guardrails
 
 - **Worker environments only:** Targets environments whose `resolve.conditions` include `"workerd"` — never leaks `pkg/` chunks into your `client` browser build.
@@ -126,6 +142,7 @@ See [`src/index.d.ts`](./src/index.d.ts) for full TypeScript definitions:
 - `strategy`: `"adaptive" | "adaptive-100k" | "vendor-split" | "per-package" | "monolith"`
 - `heavyHitterMinSize`: bytes (default `50_000`, env `CF_CHUNKS_HEAVY_MIN_SIZE`)
 - `vendorMinSize`: bytes (default `20_000`, env `CF_CHUNKS_VENDOR_MIN_SIZE`)
+- `vendorEntriesAware`: boolean (experimental, default `false`, env `CF_CHUNKS_ENTRIES_AWARE`)
 - `vendorMaxSize`: bytes (default `2_000_000`, env `CF_CHUNKS_VENDOR_MAX_SIZE`)
 - `strictExecutionOrder`: boolean (default `true`)
 - `includeVersionInChunkName`: boolean (default `true`)
