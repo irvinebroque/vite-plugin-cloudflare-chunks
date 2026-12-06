@@ -8,6 +8,7 @@ const reportDir = path.resolve(
 );
 
 const STRATEGY_ORDER = [
+  "default",
   "monolith",
   "vendor-split",
   "adaptive-100k",
@@ -63,20 +64,37 @@ for (const [envName, reports] of byEnv.entries()) {
     return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
   });
 
-  const baseline = reports.find((r) => r.strategy === "monolith") ?? reports[0];
+  const baseline =
+    reports.find((r) => r.strategy === "default") ??
+    reports.find((r) => r.strategy === "monolith") ??
+    reports[0];
+
+  const baselineLabel = baseline?.strategy === "default" ? "default" : "monolith";
+  const hasEager = reports.some((r) => typeof r.summary?.eagerRawBytes === "number");
 
   console.log(`### Environment: \`${envName}\``);
   if (baseline?.rolldownVersion) {
     console.log(`- Rolldown: \`${baseline.rolldownVersion}\``);
   }
   console.log("");
-  console.log(
-    "| Strategy | Chunks | Total Raw | Total Gzip (vs monolith) | Entry Chunk | Vendor Chunks | Build Time | App-Edit Cache Reuse |"
-  );
-  console.log("|---|---:|---:|---:|---:|---:|---:|---:|");
+  if (hasEager) {
+    console.log(
+      `| Strategy | Chunks | Total Raw | Total Gzip (vs ${baselineLabel}) | Eager Startup (vs ${baselineLabel}) | Entry Chunk | Vendor Chunks | Build Time | App-Edit Cache Reuse |`
+    );
+    console.log("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+  } else {
+    console.log(
+      `| Strategy | Chunks | Total Raw | Total Gzip (vs ${baselineLabel}) | Entry Chunk | Vendor Chunks | Build Time | App-Edit Cache Reuse |`
+    );
+    console.log("|---|---:|---:|---:|---:|---:|---:|---:|");
+  }
 
   for (const r of reports) {
     const s = r.summary;
+    const strategyLabel =
+      r.strategy === "monolith" && r.monolithFallback
+        ? `\`monolith\` *(fallback)*`
+        : `\`${r.strategy}\``;
     const gzipDelta =
       r === baseline
         ? "baseline"
@@ -86,8 +104,39 @@ for (const [envName, reports] of byEnv.entries()) {
       : "—";
     const buildMs = r.buildDurationMs !== null ? `${r.buildDurationMs} ms` : "—";
 
+    if (hasEager) {
+      let eagerCell = "—";
+      if (typeof s.eagerRawBytes === "number") {
+        const eagerDelta =
+          r === baseline
+            ? "baseline"
+            : formatDeltaPct(s.eagerRawBytes, baseline.summary.eagerRawBytes);
+        eagerCell = `${formatKB(s.eagerRawBytes)} (${eagerDelta})`;
+      }
+      console.log(
+        `| ${strategyLabel} | ${s.chunkCount} | ${formatKB(s.totalRawBytes)} | ${formatKB(s.totalGzipBytes)} (${gzipDelta}) | ${eagerCell} | ${formatKB(s.entryRawBytes)} | ${formatKB(s.vendorRawBytes)} | ${buildMs} | ${reuse} |`
+      );
+    } else {
+      console.log(
+        `| ${strategyLabel} | ${s.chunkCount} | ${formatKB(s.totalRawBytes)} | ${formatKB(s.totalGzipBytes)} (${gzipDelta}) | ${formatKB(s.entryRawBytes)} | ${formatKB(s.vendorRawBytes)} | ${buildMs} | ${reuse} |`
+      );
+    }
+  }
+
+  const impureNotes = reports.filter(
+    (r) => Array.isArray(r.impureVendorChunks) && r.impureVendorChunks.length > 0
+  );
+  if (impureNotes.length > 0) {
+    console.log("");
     console.log(
-      `| \`${r.strategy}\` | ${s.chunkCount} | ${formatKB(s.totalRawBytes)} | ${formatKB(s.totalGzipBytes)} (${gzipDelta}) | ${formatKB(s.entryRawBytes)} | ${formatKB(s.vendorRawBytes)} | ${buildMs} | ${reuse} |`
+      `> **Warning:** Non-\`node_modules\` modules were captured inside vendor chunks in: ` +
+        impureNotes
+          .map(
+            (r) =>
+              `\`${r.strategy}\` (${r.impureVendorChunks.length} chunk${r.impureVendorChunks.length === 1 ? "" : "s"})`
+          )
+          .join(", ") +
+        "."
     );
   }
 
