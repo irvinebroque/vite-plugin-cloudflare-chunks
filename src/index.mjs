@@ -211,7 +211,10 @@ export function cloudflareChunks(userOptions = {}) {
     process.env.CF_CHUNKS_VENDOR_MAX_SIZE,
     userOptions.vendorMaxSize ?? 2_000_000
   );
-  const strictExecutionOrder = userOptions.strictExecutionOrder ?? true;
+  const strictExecutionOrder = parseEnvBool(
+    process.env.CF_CHUNKS_STRICT_EXECUTION_ORDER,
+    userOptions.strictExecutionOrder ?? true
+  );
   const includeVersionInChunkName =
     userOptions.includeVersionInChunkName ?? true;
   const chunkDir = (userOptions.chunkDir ?? "pkg").replace(/^\/+|\/+$/g, "");

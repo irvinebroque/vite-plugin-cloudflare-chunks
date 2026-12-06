@@ -44,6 +44,7 @@ export interface CloudflareChunksOptions {
   /**
    * Enable Rolldown's `output.strictExecutionOrder` to prevent silent top-level
    * initialization-order inversions when splitting packages (default: `true`).
+   * Override via `CF_CHUNKS_STRICT_EXECUTION_ORDER` (`0`/`false` or `1`/`true`).
    */
   strictExecutionOrder?: boolean;
 

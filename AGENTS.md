@@ -147,6 +147,7 @@ Use these guidelines when recommending a strategy to the user:
 - **Larger Worker (`> 500 KB`) or heavy frameworks/SDKs (React, Zod, Hono, AI SDK, Drizzle, etc.):** `adaptive` (50 KB threshold) or `adaptive-100k` (100 KB threshold) usually wins — high cache reuse on app edits *and* on single-package upgrades, without `per-package`'s chunk explosion.
 - **Watch out for:**
   - If `gzip` overhead is `> 5%` or chunk count is `> 30`, try raising `heavyHitterMinSize` (e.g. `100_000` or `150_000`).
+  - On large Workers (`2,000+` modules) or builds with `minify.compress: false`, `strictExecutionOrder: true` can add `~4–6%` gzip from `__esm` init wrappers. Keep `true` as the default, or A/B test `CF_CHUNKS_STRICT_EXECUTION_ORDER=0` and verify with your Worker's `workerd` runtime test suite.
   - If a framework plugin already configures `rolldownOptions.output.codeSplitting`, note what it was doing and whether `cloudflareChunks` helped or conflicted.
 
 Ask the user if they want to **keep** the plugin configured with the winning strategy or **revert** `package.json` / `vite.config.ts` after benchmarking.
