@@ -125,6 +125,27 @@ boundaries at the cost of more chunks or a larger total bundle. Benchmark both
 settings on your Worker and smoke-test the emitted modules in workerd. Reports
 for the opt-in builds have a separate `-entries-aware` suffix.
 
+## Experimental stable Worker chunk paths
+
+Set `stableChunkNames: true` (or `CF_CHUNKS_STABLE_NAMES=true`) to derive Worker
+chunk filenames from their module identities. Editing a chunk can then change
+its bytes without rewriting the paths that import it.
+
+```ts
+cloudflareChunks({ strategy: "vendor-split", stableChunkNames: true })
+```
+
+The name includes a digest of the chunk’s module IDs and facade. Changes to
+group membership, module IDs, or the chunk name can still move a file.
+Project-local IDs are relative to the Vite root. Entry filenames and client
+output keep their usual configuration.
+
+Use this experiment with Worker version deployments where module paths are
+scoped to the uploaded version. Content-addressed HTTP assets need their
+existing naming strategy. Benchmark edits and route additions or removals, and
+validate module resolution with your deployment tooling. The opt-in gets
+separate reports with a `-stable-names` suffix.
+
 ## Built-In Safety Guardrails
 
 - **Worker environments only:** Targets environments whose `resolve.conditions` include `"workerd"` — never leaks `pkg/` chunks into your `client` browser build.
@@ -146,6 +167,7 @@ See [`src/index.d.ts`](./src/index.d.ts) for full TypeScript definitions:
 - `vendorMaxSize`: bytes (default `2_000_000`, env `CF_CHUNKS_VENDOR_MAX_SIZE`)
 - `strictExecutionOrder`: boolean (default `true`)
 - `includeVersionInChunkName`: boolean (default `true`)
+- `stableChunkNames`: boolean (experimental, default `false`, env `CF_CHUNKS_STABLE_NAMES`)
 - `chunkDir`: string (default `"pkg"`)
 - `environments`: explicit `string[]` override
 - `override`: boolean (default `false`, `true` when `CF_CHUNKS_STRATEGY` is set)
