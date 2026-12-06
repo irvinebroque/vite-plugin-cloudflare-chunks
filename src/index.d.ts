@@ -1,6 +1,7 @@
 import type { Plugin } from "vite";
 
 export type ChunkStrategy =
+  | "baseline"
   | "adaptive"
   | "adaptive-100k"
   | "vendor-split"
@@ -18,6 +19,7 @@ export interface CloudflareChunksOptions {
    * - `"adaptive-100k"`: same as `"adaptive"` with a `100 KB` heavy-hitter threshold.
    * - `"vendor-split"`: 2-chunk split (`index.js` + `vendor` for node_modules).
    * - `"per-package"`: every node_modules package gets its own versioned chunk.
+   * - `"baseline"`: collect a report with the project’s existing output settings.
    * - `"monolith"`: `codeSplitting: false` (baseline for A/B comparison).
    */
   strategy?: ChunkStrategy;
@@ -84,6 +86,12 @@ export interface CloudflareChunksOptions {
    * (default: `".cloudflare/chunk-report"`).
    */
   reportDir?: string;
+
+  /**
+   * Save a named benchmark case. Each edit is compared to the reference for
+   * the same environment and strategy. Override via CF_CHUNKS_CASE.
+   */
+  benchmarkCase?: "reference" | "no-op" | "entry-edit" | "route-edit" | "dependency-update";
 }
 
 export declare function cloudflareChunks(
