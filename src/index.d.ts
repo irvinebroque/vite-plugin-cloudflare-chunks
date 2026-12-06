@@ -70,6 +70,12 @@ export interface CloudflareChunksOptions {
   chunkDir?: string;
 
   /**
+   * Derive Worker chunk paths from their module identities instead of content
+   * hashes. Experimental and off by default. Override via CF_CHUNKS_STABLE_NAMES.
+   */
+  stableChunkNames?: boolean;
+
+  /**
    * Explicit list of Vite environment names to target. When omitted, all
    * non-client environments whose `resolve.conditions` include `"workerd"` are targeted.
    */

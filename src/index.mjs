@@ -4,6 +4,7 @@ import path from "node:path";
 import { gzipSync } from "node:zlib";
 import { BENCHMARK_CASES, compareWithReport, staticGraph } from "./benchmark.mjs";
 import { createPackageNamer } from "./package-name.mjs";
+import { stableChunkFileNames } from "./stable-chunk-names.mjs";
 
 const VALID_STRATEGIES = new Set([
   "baseline",
@@ -220,7 +221,15 @@ export function cloudflareChunks(userOptions = {}) {
   const vendorEntriesAware =
     (strategy === "vendor-split" || strategy === "adaptive" || strategy === "adaptive-100k") &&
     parseEnvBool(process.env.CF_CHUNKS_ENTRIES_AWARE, userOptions.vendorEntriesAware ?? false);
-  const reportStrategy = vendorEntriesAware ? `${strategy}-entries-aware` : strategy;
+  const stableChunkNames = strategy !== "baseline" && parseEnvBool(
+    process.env.CF_CHUNKS_STABLE_NAMES,
+    userOptions.stableChunkNames ?? false
+  );
+  const reportStrategy = [
+    strategy,
+    ...(vendorEntriesAware ? ["entries-aware"] : []),
+    ...(stableChunkNames ? ["stable-names"] : []),
+  ].join("-");
   const strictExecutionOrder = userOptions.strictExecutionOrder ?? true;
   const includeVersionInChunkName =
     userOptions.includeVersionInChunkName ?? true;
@@ -326,9 +335,12 @@ export function cloudflareChunks(userOptions = {}) {
         );
       }
 
-      const chunkFileNames = chunkDir
-        ? `${chunkDir}/[name]-[hash].js`
-        : `[name]-[hash].js`;
+      const hashedPattern = chunkDir ? `${chunkDir}/[name]-[hash].js` : "[name]-[hash].js";
+      // Vite resolves the project root after configEnvironment runs.
+      let stableName;
+      const chunkFileNames = stableChunkNames
+        ? (chunk) => (stableName ??= stableChunkFileNames(rootDir, chunkDir))(chunk)
+        : hashedPattern;
 
       return {
         build: {
@@ -531,6 +543,7 @@ export function cloudflareChunks(userOptions = {}) {
           vendorMinSize,
           vendorMaxSize,
           vendorEntriesAware,
+          stableChunkNames,
           strictExecutionOrder: strategy === "baseline"
             ? _outputOptions.strictExecutionOrder ?? null
             : strategy !== "monolith" && strictExecutionOrder,
