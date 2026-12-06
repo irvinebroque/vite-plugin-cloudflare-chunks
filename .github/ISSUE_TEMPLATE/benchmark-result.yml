@@ -26,8 +26,11 @@ body:
       label: Comparison Table (`npx cf-chunks-report`)
       description: Paste the Markdown output from `npx cf-chunks-report`
       placeholder: |
-        | Strategy | Chunks | Total Raw | Total Gzip (vs monolith) | Entry Chunk | Vendor Chunks | Build Time | App-Edit Cache Reuse |
+        | Strategy | Chunks | Total Raw | Total Gzip | Static Graph Gzip | Entry Chunks | Vendor Chunks | Build Time |
         |---|---:|---:|---:|---:|---:|---:|---:|
+
+        | Strategy | No-op | Entry Edit | Route Edit | Dependency Update |
+        |---|---:|---:|---:|---:|
     validations:
       required: true
   - type: textarea

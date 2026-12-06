@@ -1,10 +1,12 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
+import { BENCHMARK_CASES, compareWithReport, staticGraph } from "./benchmark.mjs";
 import { createPackageNamer } from "./package-name.mjs";
 
 const VALID_STRATEGIES = new Set([
+  "baseline",
   "adaptive",
   "adaptive-100k",
   "vendor-split",
@@ -42,8 +44,8 @@ function parseEnvBool(raw, fallback) {
  * @param {number} bytes
  * @returns {string}
  */
-function formatKB(bytes) {
-  return `${(bytes / 1024).toFixed(1)} KB`;
+function formatKiB(bytes) {
+  return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
 /**
@@ -219,6 +221,14 @@ export function cloudflareChunks(userOptions = {}) {
     process.env.CF_CHUNKS_REPORT,
     userOptions.report ?? true
   );
+  const benchmarkCase =
+    (process.env.CF_CHUNKS_CASE ?? userOptions.benchmarkCase)?.trim() || undefined;
+  if (benchmarkCase && !BENCHMARK_CASES.includes(benchmarkCase)) {
+    throw new Error(
+      `[vite-plugin-cloudflare-chunks] Unknown benchmark case "${benchmarkCase}". ` +
+        `Expected one of: ${BENCHMARK_CASES.join(", ")}.`
+    );
+  }
   const reportDir = userOptions.reportDir ?? ".cloudflare/chunk-report";
   const override = userOptions.override ?? Boolean(envStrategy);
   const explicitEnvironments = userOptions.environments;
@@ -252,6 +262,11 @@ export function cloudflareChunks(userOptions = {}) {
           Boolean(config.resolve?.conditions?.includes("workerd"));
 
       if (!isTarget) return;
+
+      if (strategy === "baseline") {
+        if (report) activeEnvs.add(name);
+        return;
+      }
 
       // Guardrail: never clobber an explicit user codeSplitting / manualChunks setting
       // unless `override: true` or `CF_CHUNKS_STRATEGY` is explicitly set.
@@ -354,6 +369,8 @@ export function cloudflareChunks(userOptions = {}) {
       const envName = this.environment?.name;
       if (!envName || !activeEnvs.has(envName)) return null;
 
+      if (strategy === "baseline") return null;
+
       let next = opts;
       let changed = false;
 
@@ -409,7 +426,7 @@ export function cloudflareChunks(userOptions = {}) {
         const ext = path.extname(c.fileName);
         return ext !== ".js" && ext !== ".mjs";
       });
-      if (badChunks.length > 0) {
+      if (strategy !== "baseline" && badChunks.length > 0) {
         this.error(
           `[cloudflare-chunks] Emitted chunk(s) with unsupported extension(s): ` +
             `${badChunks.map((c) => c.fileName).join(", ")}. ` +
@@ -458,51 +475,45 @@ export function cloudflareChunks(userOptions = {}) {
 
       const outDir = path.resolve(rootDir, reportDir);
       const safeEnv = envName.replace(/[^a-zA-Z0-9._-]/g, "_");
-      const reportPath = path.join(outDir, `${safeEnv}--${strategy}.json`);
+      const reportStem = `${safeEnv}--${strategy}`;
+      const reportPath = path.join(
+        outDir,
+        benchmarkCase ? `${reportStem}--${benchmarkCase}.json` : `${reportStem}.json`
+      );
+      const diffVsPrevious = benchmarkCase
+        ? null
+        : compareWithReport(reportPath, chunkSummaries, totalRawBytes);
+      const diffVsReference = benchmarkCase && benchmarkCase !== "reference"
+        ? compareWithReport(
+            path.join(outDir, `${reportStem}--reference.json`),
+            chunkSummaries,
+            totalRawBytes
+          )
+        : null;
 
-      // Compare against previous build for the same (env, strategy) if present.
-      /** @type {{ unchangedChunks: number, totalChunks: number, unchangedBytes: number, totalBytes: number, unchangedPct: number } | null} */
-      let diffVsPrevious = null;
-      try {
-        const prev = JSON.parse(readFileSync(reportPath, "utf8"));
-        if (Array.isArray(prev?.chunks)) {
-          const prevHashes = new Set(prev.chunks.map((c) => c.sha256));
-          let unchangedChunks = 0;
-          let unchangedBytes = 0;
-          for (const c of chunkSummaries) {
-            if (prevHashes.has(c.sha256)) {
-              unchangedChunks += 1;
-              unchangedBytes += c.rawBytes;
-            }
-          }
-          diffVsPrevious = {
-            unchangedChunks,
-            totalChunks: chunkSummaries.length,
-            unchangedBytes,
-            totalBytes: totalRawBytes,
-            unchangedPct:
-              totalRawBytes > 0
-                ? Number(((unchangedBytes / totalRawBytes) * 100).toFixed(1))
-                : 100,
-          };
-        }
-      } catch {
-        // No previous report for this (env, strategy).
-      }
+      const staticSummary = staticGraph(chunks, chunkSummaries);
 
       const payload = {
         schemaVersion: 1,
         timestamp: new Date().toISOString(),
         environment: envName,
         strategy,
+        ...(benchmarkCase && { benchmarkCase, diffVsReference }),
+        ...(strategy === "monolith" && multiEntryEnvs.has(envName) && {
+          multiEntryFallback: true,
+        }),
         options: {
           heavyHitterMinSize:
-            strategy === "adaptive-100k" && heavyHitterMinSize === 50_000
-              ? 100_000
-              : heavyHitterMinSize,
-          vendorMinSize,
-          vendorMaxSize,
-          strictExecutionOrder: strategy !== "monolith" ? strictExecutionOrder : false,
+            strategy === "baseline"
+              ? null
+              : strategy === "adaptive-100k" && heavyHitterMinSize === 50_000
+                ? 100_000
+                : heavyHitterMinSize,
+          vendorMinSize: strategy === "baseline" ? null : vendorMinSize,
+          vendorMaxSize: strategy === "baseline" ? null : vendorMaxSize,
+          strictExecutionOrder: strategy === "baseline"
+            ? _outputOptions.strictExecutionOrder ?? null
+            : strategy !== "monolith" && strictExecutionOrder,
         },
         rolldownVersion: this.meta?.rolldownVersion ?? null,
         buildDurationMs,
@@ -512,6 +523,7 @@ export function cloudflareChunks(userOptions = {}) {
           totalGzipBytes,
           entryRawBytes,
           vendorRawBytes,
+          staticGraph: staticSummary,
           vendorSharePct:
             totalRawBytes > 0
               ? Number(((vendorRawBytes / totalRawBytes) * 100).toFixed(1))
@@ -532,15 +544,16 @@ export function cloudflareChunks(userOptions = {}) {
         );
       }
 
-      const diffNote = diffVsPrevious
-        ? ` | vs prev build: ${diffVsPrevious.unchangedPct}% bytes unchanged (${diffVsPrevious.unchangedChunks}/${diffVsPrevious.totalChunks} chunks)`
+      const diff = diffVsPrevious ?? diffVsReference;
+      const diffNote = diff
+        ? ` | vs ${benchmarkCase ? "reference" : "previous build"}: ${diff.unchangedPct}% bytes unchanged (${diff.unchangedChunks}/${diff.totalChunks} chunks)`
         : "";
 
       console.log(
         `\n[cloudflare-chunks] env=${envName} strategy=${strategy} ` +
-          `chunks=${chunkSummaries.length} raw=${formatKB(totalRawBytes)} ` +
-          `gzip=${formatKB(totalGzipBytes)} entry=${formatKB(entryRawBytes)} ` +
-          `vendor=${formatKB(vendorRawBytes)}` +
+          `chunks=${chunkSummaries.length} raw=${formatKiB(totalRawBytes)} ` +
+          `gzip=${formatKiB(totalGzipBytes)} static=${formatKiB(staticSummary.gzipBytes)} ` +
+          `entry=${formatKiB(entryRawBytes)} vendor=${formatKiB(vendorRawBytes)}` +
           (buildDurationMs !== null ? ` build=${buildDurationMs}ms` : "") +
           diffNote
       );

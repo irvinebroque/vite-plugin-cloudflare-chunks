@@ -1,22 +1,20 @@
 #!/usr/bin/env node
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import {
+  BENCHMARK_CASES,
+  compareChunks,
+  compareStrategyNames,
+  reportMismatchReasons,
+} from "../src/benchmark.mjs";
 
 const reportDir = path.resolve(
   process.cwd(),
   process.argv[2] || ".cloudflare/chunk-report"
 );
 
-const STRATEGY_ORDER = [
-  "monolith",
-  "vendor-split",
-  "adaptive-100k",
-  "adaptive",
-  "per-package",
-];
-
-function formatKB(bytes) {
-  return `${(bytes / 1024).toFixed(1)} KB`;
+function formatKiB(bytes) {
+  return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
 function formatDeltaPct(current, baseline) {
@@ -56,44 +54,179 @@ for (const file of files) {
   }
 }
 
-for (const [envName, reports] of byEnv.entries()) {
-  reports.sort((a, b) => {
-    const ia = STRATEGY_ORDER.indexOf(a.strategy);
-    const ib = STRATEGY_ORDER.indexOf(b.strategy);
-    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
-  });
+function formatReuse(diff) {
+  return diff
+    ? `${diff.unchangedPct}% (${diff.unchangedChunks}/${diff.totalChunks})`
+    : "—";
+}
 
-  const baseline = reports.find((r) => r.strategy === "monolith") ?? reports[0];
+for (const [envName, allReports] of byEnv.entries()) {
+  const references = allReports.filter((r) => r.benchmarkCase === "reference");
+  const referenceByStrategy = new Map(references.map((r) => [r.strategy, r]));
+  const unlabeled = allReports.filter(
+    (r) => !r.benchmarkCase && !referenceByStrategy.has(r.strategy)
+  );
+  const reports = [...references, ...unlabeled].sort((a, b) =>
+    compareStrategyNames(a.strategy, b.strategy)
+  );
+
+  const baseline =
+    reports.find((r) => r.strategy === "baseline") ??
+    reports.find((r) => r.strategy === "monolith") ??
+    reports[0];
+
+  const rolldownVersion =
+    baseline?.rolldownVersion ??
+    allReports.find((r) => r.rolldownVersion)?.rolldownVersion;
 
   console.log(`### Environment: \`${envName}\``);
-  if (baseline?.rolldownVersion) {
-    console.log(`- Rolldown: \`${baseline.rolldownVersion}\``);
+  if (rolldownVersion) {
+    console.log(`- Rolldown: \`${rolldownVersion}\``);
+  }
+  if (reports.some((r) => r.multiEntryFallback)) {
+    console.log(
+      "- Multi-entry `monolith` builds use Rolldown’s splitting fallback."
+    );
+  }
+  const multiEntryGraph = reports.find(
+    (r) => (r.summary.staticGraph?.entries?.length ?? 0) > 1
+  );
+  if (multiEntryGraph) {
+    const names = multiEntryGraph.summary.staticGraph.entries
+      .map((entry) => `\`${entry.fileName}\``)
+      .join(", ");
+    console.log(
+      `- Static Graph Gzip is the union of all emitted entries (${names}); per-entry totals are in the JSON reports.`
+    );
+  }
+  if (references.length > 0 && unlabeled.length > 0) {
+    console.log(
+      "- Warning: mixed named `reference` reports and unlabeled reports in this directory; clear the report directory between runs."
+    );
   }
   console.log("");
-  console.log(
-    "| Strategy | Chunks | Total Raw | Total Gzip (vs monolith) | Entry Chunk | Vendor Chunks | Build Time | App-Edit Cache Reuse |"
-  );
-  console.log("|---|---:|---:|---:|---:|---:|---:|---:|");
 
-  for (const r of reports) {
-    const s = r.summary;
-    const gzipDelta =
-      r === baseline
-        ? "baseline"
-        : formatDeltaPct(s.totalGzipBytes, baseline.summary.totalGzipBytes);
-    const reuse = r.diffVsPrevious
-      ? `${r.diffVsPrevious.unchangedPct}% (${r.diffVsPrevious.unchangedChunks}/${r.diffVsPrevious.totalChunks})`
-      : "—";
-    const buildMs = r.buildDurationMs !== null ? `${r.buildDurationMs} ms` : "—";
+  if (reports.length > 0) {
+    const showDiffVsPrevious = reports.some((r) => r.diffVsPrevious != null);
+    const headers = [
+      "Strategy",
+      "Chunks",
+      "Total Raw",
+      "Total Gzip",
+      "Static Graph Gzip",
+      "Entry Chunks",
+      "Vendor Chunks",
+      "Build Time",
+      ...(showDiffVsPrevious ? ["Bytes Unchanged vs Previous"] : []),
+    ];
+    const align = ["---", ...headers.slice(1).map(() => "---:")];
+    console.log(`| ${headers.join(" | ")} |`);
+    console.log(`|${align.join("|")}|`);
 
+    const baselineStaticGzip = baseline?.summary.staticGraph?.gzipBytes;
+
+    for (const r of reports) {
+      const s = r.summary;
+      const gzipDelta =
+        r === baseline
+          ? "baseline"
+          : formatDeltaPct(s.totalGzipBytes, baseline?.summary.totalGzipBytes);
+      let staticGzip = "—";
+      if (s.staticGraph) {
+        const staticDelta =
+          r === baseline
+            ? "baseline"
+            : formatDeltaPct(s.staticGraph.gzipBytes, baselineStaticGzip);
+        staticGzip =
+          staticDelta === "—"
+            ? formatKiB(s.staticGraph.gzipBytes)
+            : `${formatKiB(s.staticGraph.gzipBytes)} (${staticDelta})`;
+      }
+      const buildMs =
+        r.buildDurationMs !== null ? `${r.buildDurationMs} ms` : "—";
+
+      const cells = [
+        `\`${r.strategy}\``,
+        String(s.chunkCount),
+        formatKiB(s.totalRawBytes),
+        `${formatKiB(s.totalGzipBytes)} (${gzipDelta})`,
+        staticGzip,
+        formatKiB(s.entryRawBytes),
+        formatKiB(s.vendorRawBytes),
+        buildMs,
+        ...(showDiffVsPrevious ? [formatReuse(r.diffVsPrevious)] : []),
+      ];
+      console.log(`| ${cells.join(" | ")} |`);
+    }
+  } else {
     console.log(
-      `| \`${r.strategy}\` | ${s.chunkCount} | ${formatKB(s.totalRawBytes)} | ${formatKB(s.totalGzipBytes)} (${gzipDelta}) | ${formatKB(s.entryRawBytes)} | ${formatKB(s.vendorRawBytes)} | ${buildMs} | ${reuse} |`
+      "No `reference` or unlabeled reports found for this environment; showing named cases only."
     );
+  }
+
+  const cases = allReports.filter(
+    (r) => r.benchmarkCase && r.benchmarkCase !== "reference"
+  );
+  if (cases.length) {
+    const caseStrategies = [...new Set(cases.map((r) => r.strategy))].sort(
+      compareStrategyNames
+    );
+    const warnings = [];
+
+    console.log("");
+    console.log(
+      "| Strategy | No-op | Entry Edit | Route Edit | Dependency Update |"
+    );
+    console.log("|---|---:|---:|---:|---:|");
+    for (const strategy of caseStrategies) {
+      const reference = referenceByStrategy.get(strategy);
+      const cells = BENCHMARK_CASES.slice(1).map((benchmarkCase) => {
+        const result = cases.find(
+          (r) => r.strategy === strategy && r.benchmarkCase === benchmarkCase
+        );
+        if (!result) return "—";
+
+        // Compute live against the current reference when present so diffs
+        // stay accurate regardless of build order or rebuilt references.
+        const diff =
+          reference && Array.isArray(result.chunks)
+            ? compareChunks(
+                reference.chunks,
+                result.chunks,
+                result.summary.totalRawBytes
+              )
+            : reference
+              ? result.diffVsReference
+              : null;
+
+        if (reference) {
+          const reasons = reportMismatchReasons(reference, result);
+          if (reasons.length > 0) {
+            warnings.push(
+              `\`${strategy}\` (${benchmarkCase}): ${reasons.join("; ")}`
+            );
+          }
+        }
+        return formatReuse(diff);
+      });
+      console.log(`| \`${strategy}\` | ${cells.join(" | ")} |`);
+    }
+    console.log("");
+    console.log(
+      "Each case reports bytes unchanged versus its strategy’s reference. A changed no-op rebuild can indicate unstable build inputs."
+    );
+    if (warnings.length > 0) {
+      console.log("");
+      for (const warning of warnings) {
+        console.log(`- Warning: ${warning}`);
+      }
+    }
   }
 
   const adaptive =
     reports.find((r) => r.strategy === "adaptive") ??
-    reports.find((r) => r.strategy === "adaptive-100k");
+    reports.find((r) => r.strategy === "adaptive-100k") ??
+    reports.find((r) => r.strategy.startsWith("adaptive-"));
   if (adaptive?.chunks?.length) {
     console.log("");
     console.log(
@@ -103,7 +236,7 @@ for (const [envName, reports] of byEnv.entries()) {
     console.log("|---|---|---:|---:|---:|");
     for (const c of adaptive.chunks.slice(0, 15)) {
       console.log(
-        `| \`${c.fileName}\` | ${c.isEntry ? "entry" : "chunk"} | ${formatKB(c.rawBytes)} | ${formatKB(c.gzipBytes)} | ${c.moduleCount} |`
+        `| \`${c.fileName}\` | ${c.isEntry ? "entry" : "chunk"} | ${formatKiB(c.rawBytes)} | ${formatKiB(c.gzipBytes)} | ${c.moduleCount} |`
       );
     }
     console.log("\n</details>");
